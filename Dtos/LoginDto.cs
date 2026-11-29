@@ -213,6 +213,20 @@ namespace smartlunch_api.Dtos
         /// </summary>
         [JsonProperty(Order = 99)]
         public bool RequiereCambioClave { get; set; }
+
+        /// <summary>
+        /// Solo cuando el login se rechaza por licencia: USUARIOS_EXCEDIDOS, MAC_NO_COINCIDE,
+        /// LICENCIA_INVALIDA o LICENCIA_NO_ENCONTRADA. El front lo usa para mostrar el cartel de Warning.
+        /// </summary>
+        [JsonProperty("codigoLicencia", NullValueHandling = NullValueHandling.Ignore, Order = 100)]
+        public string CodigoLicencia { get; set; }
+
+        /// <summary>
+        /// Login exitoso de un Admin con usuarios activos por encima de la licencia: el front muestra este aviso
+        /// para que dé de baja a los usuarios excedentes.
+        /// </summary>
+        [JsonProperty("advertenciaLicencia", NullValueHandling = NullValueHandling.Ignore, Order = 101)]
+        public string AdvertenciaLicencia { get; set; }
     }
 
     /// <summary>

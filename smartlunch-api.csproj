@@ -193,9 +193,10 @@
     <Reference Include="System.ComponentModel.DataAnnotations" />
     <Reference Include="System" />
     <Reference Include="System.Data" />
-    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Management" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web" />
+    <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Web.Http, Version=5.3.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
       <HintPath>packages\Microsoft.AspNet.WebApi.Core.5.3.0\lib\net45\System.Web.Http.dll</HintPath>
     </Reference>
@@ -335,6 +336,7 @@
     <Compile Include="Service\ServicioFichada.cs" />
     <Compile Include="Service\ServicioInicio.cs" />
     <Compile Include="Service\ServicioJerarquia.cs" />
+    <Compile Include="Service\ServicioLicencia.cs" />
     <Compile Include="Service\ServicioLogin.cs" />
     <Compile Include="Service\ServicioMenudd.cs" />
     <Compile Include="Service\ServicioPlanNutricional.cs" />
