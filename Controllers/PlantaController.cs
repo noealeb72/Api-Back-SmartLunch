@@ -50,6 +50,31 @@ namespace smartlunch_api.Controllers
         }
 
         // ======================================================
+        // GET api/planta/totem
+        // Comedor marcado como tótem (el que muestra el menú en la pantalla del tótem).
+        // Público: el tótem físico no tiene token. Solo expone id/nombre/descripción del comedor.
+        // 404 si no hay ningún comedor marcado.
+        // ======================================================
+        [HttpGet]
+        [AllowAnonymous]
+        [Route("totem")]
+        public HttpResponseMessage ObtenerComedorTotem()
+        {
+            try
+            {
+                var planta = _servicioPlanta.ObtenerComedorTotem();
+                if (planta == null)
+                    return JsonError("No hay ningún comedor configurado como tótem.", HttpStatusCode.NotFound);
+
+                return JsonOk(new { planta.Id, planta.Nombre, planta.Descripcion });
+            }
+            catch
+            {
+                return JsonError("Error al obtener el comedor del tótem.", HttpStatusCode.InternalServerError);
+            }
+        }
+
+        // ======================================================
         // GET api/planta/{id}
         // Detalle de planta
         // ======================================================

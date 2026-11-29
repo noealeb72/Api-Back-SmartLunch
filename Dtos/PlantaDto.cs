@@ -20,6 +20,9 @@ namespace smartlunch_api.Models.DTOs
 
         [StringLength(500, ErrorMessage = "La descripción no puede exceder 500 caracteres")]
         public string descripcion { get; set; }
+
+        /// <summary>Si es true, pasa a ser el comedor del tótem (se le quita a cualquier otro).</summary>
+        public bool es_totem { get; set; }
     }
 
     // Para actualizar
@@ -35,6 +38,12 @@ namespace smartlunch_api.Models.DTOs
 
         [StringLength(500, ErrorMessage = "La descripción no puede exceder 500 caracteres")]
         public string descripcion { get; set; }
+
+        /// <summary>
+        /// true: pasa a ser el comedor del tótem (se le quita a cualquier otro). false: deja de serlo.
+        /// null (no enviado): no se modifica.
+        /// </summary>
+        public bool? es_totem { get; set; }
     }
 
     // Para eliminar (si querés borrar por body)
@@ -54,6 +63,7 @@ namespace smartlunch_api.Dtos
         public string Descripcion { get; set; }
         public bool Deletemark { get; set; }
         public bool IsDefault { get; set; }
+        public bool EsTotem { get; set; }
     }
 
     // Para detalle completo
@@ -64,6 +74,7 @@ namespace smartlunch_api.Dtos
         public string Descripcion { get; set; }
         public bool Activo { get; set; }
         public bool IsDefault { get; set; }
+        public bool EsTotem { get; set; }
         public DateTime? CreateDate { get; set; }
         public string CreateUser { get; set; }
         public DateTime? UpdateDate { get; set; }

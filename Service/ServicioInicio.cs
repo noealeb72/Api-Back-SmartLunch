@@ -61,6 +61,42 @@ namespace smartlunch_api.Service
             _logger = logger;
         }
 
+        /// <summary>
+        /// Tótem: si hay un comedor marcado como tótem (sl_planta.es_totem), el tótem muestra el menú (y los pedidos)
+        /// de ese comedor en lugar del comedor propio del usuario. El resto de los filtros del menú (centro de costo,
+        /// proyecto, jerarquía, plan nutricional) son los del usuario, igual que cuando en la web elige otro comedor.
+        /// Si no hay comedor tótem, se mantiene el comportamiento anterior (comedor del usuario).
+        /// Devuelve una copia: no modifica el DTO recibido.
+        /// </summary>
+        private UsuarioBaseDto AplicarComedorTotem(UsuarioBaseDto usuario)
+        {
+            PlantaListadoDto totem;
+            try
+            {
+                totem = new ServicioPlanta(_logger).ObtenerComedorTotem();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError("AplicarComedorTotem: No se pudo obtener el comedor del tótem; se usa el del usuario", ex, new { UsuarioId = usuario.Id });
+                return usuario;
+            }
+
+            if (totem == null || totem.Id == usuario.PlantaId)
+                return usuario;
+
+            var copia = Newtonsoft.Json.Linq.JObject.FromObject(usuario).ToObject<UsuarioBaseDto>();
+            copia.PlantaId = totem.Id;
+            copia.PlantaNombre = totem.Nombre;
+
+            _logger?.LogInformation("AplicarComedorTotem: Se usa el comedor del tótem", new
+            {
+                UsuarioId = usuario.Id,
+                PlantaUsuario = usuario.PlantaId,
+                PlantaTotem = totem.Id
+            });
+            return copia;
+        }
+
         // Método que acepta usuarioId (busca el usuario)
         public InicioBaseDto ObtenerTotem(int usuarioId, DateTime? fecha = null)
         {
@@ -121,6 +157,9 @@ namespace smartlunch_api.Service
             // ===================== VALIDACIÓN DE ENTRADA =====================
             if (usuario == null)
                 throw new ArgumentNullException(nameof(usuario), "El usuario no puede ser nulo.");
+
+            // Menú del comedor marcado como tótem (si hay uno)
+            usuario = AplicarComedorTotem(usuario);
 
             // Validar rango de fechas (máximo 30 días hacia atrás, no futuras)
             if (fecha.HasValue)
@@ -340,9 +379,8 @@ namespace smartlunch_api.Service
             if (!usuario.Activo)
                 throw new Exception("El usuario está inactivo.");
 
-            // Validar que el usuario tenga los datos necesarios
-            if (usuario.PlantaId <= 0)
-                throw new Exception("El usuario no tiene planta asignada.");
+            // Usuario sin comedor (PlantaId = 0): se muestra el menú de todos los comedores
+            // (ObtenerMenuPorTurno sin filtro de planta). En el tótem ya se aplicó antes el comedor del tótem.
 
             // Validar rango de fechas (máximo 30 días hacia atrás, no futuras)
             var hoy = fecha?.Date ?? DateTime.Today;
@@ -644,8 +682,8 @@ namespace smartlunch_api.Service
             if (!usuario.Activo)
                 throw new Exception("El usuario está inactivo.");
 
-            if (usuario.PlantaId <= 0)
-                throw new Exception("El usuario no tiene planta asignada.");
+            // Usuario sin comedor (PlantaId = 0): se muestra el menú de todos los comedores
+            // (ObtenerMenuPorTurno sin filtro de planta) y elige con el filtro de comedor de la web.
 
             var hoy = fecha?.Date ?? DateTime.Today;
             var hoyActual = DateTime.Today;
@@ -1262,6 +1300,9 @@ namespace smartlunch_api.Service
             // ===================== VALIDACIÓN DE ENTRADA =====================
             if (usuario == null)
                 throw new ArgumentNullException(nameof(usuario), "El usuario no puede ser nulo.");
+
+            // Menú y pedidos del comedor marcado como tótem (si hay uno)
+            usuario = AplicarComedorTotem(usuario);
 
             // Si turnoId es 0 o no está en la lista, se usará el primer turno disponible más abajo
 

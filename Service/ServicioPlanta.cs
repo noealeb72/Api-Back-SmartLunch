@@ -26,6 +26,8 @@ namespace smartlunch_api.Services
         List<PlantaImpresionDto> ObtenerDatosImpresion(PlantaImpresionRequestDto request);
         /// <summary>Valida la planta: devuelve la cantidad de usuarios asociados y si puede darse de baja (0 usuarios).</summary>
         PlantaValidacionDto ValidarCantidadUsuarios(int plantaId);
+        /// <summary>Comedor marcado como tótem (activo), o null si no hay ninguno.</summary>
+        PlantaListadoDto ObtenerComedorTotem();
     }
 
     // ============================================
@@ -65,6 +67,51 @@ namespace smartlunch_api.Services
                 }
             }
             return new Exception(sb.ToString(), ex);
+        }
+
+        /// <summary>
+        /// Quita la marca de tótem a todos los comedores salvo al indicado, y guarda.
+        /// Se guarda antes de marcar el nuevo para no violar el índice único filtrado
+        /// UX_sl_planta_es_totem (EF no garantiza el orden de los UPDATE dentro de un mismo SaveChanges).
+        /// </summary>
+        private void QuitarTotemAOtros(DataContext ctx, int idQueQueda)
+        {
+            var anteriores = ctx.sl_planta.Where(p => p.es_totem && p.id != idQueQueda).ToList();
+            if (anteriores.Count == 0)
+                return;
+
+            foreach (var p in anteriores)
+                p.es_totem = false;
+            ctx.SaveChanges();
+
+            _logger?.LogInformation("Planta: se quitó la marca de tótem a otro comedor", new
+            {
+                PlantasAnteriores = string.Join(",", anteriores.Select(p => p.id)),
+                PlantaNueva = idQueQueda
+            });
+        }
+
+        // ============================================
+        // Comedor del tótem
+        // ============================================
+        public PlantaListadoDto ObtenerComedorTotem()
+        {
+            using (var ctx = new DataContext())
+            {
+                ctx.Configuration.LazyLoadingEnabled = false;
+                return ctx.sl_planta
+                    .Where(p => p.es_totem && !p.deletemark)
+                    .Select(p => new PlantaListadoDto
+                    {
+                        Id = p.id,
+                        Nombre = p.nombre,
+                        Descripcion = p.descripcion,
+                        Deletemark = p.deletemark,
+                        IsDefault = p.is_default,
+                        EsTotem = p.es_totem
+                    })
+                    .FirstOrDefault();
+            }
         }
 
         // ============================================
@@ -107,7 +154,8 @@ namespace smartlunch_api.Services
                             Nombre = p.nombre,
                             Descripcion = p.descripcion,
                             Deletemark = p.deletemark,
-                            IsDefault = p.is_default
+                            IsDefault = p.is_default,
+                            EsTotem = p.es_totem
                         };
 
                     // Filtro por activo/inactivo
@@ -198,13 +246,14 @@ namespace smartlunch_api.Services
                         Descripcion = entity.descripcion,
                         Activo = !entity.deletemark,
                         IsDefault = entity.is_default,
+                        EsTotem = entity.es_totem,
                         CreateDate = entity.createdate,
                         CreateUser = entity.createuser,
                         UpdateDate = entity.updatedate,
                         UpdateUser = entity.updateuser
                     };
 
-                    _logger?.LogInformation("ObtenerPorId: Planta obtenida exitosamente", new 
+                    _logger?.LogInformation("ObtenerPorId: Planta obtenida exitosamente", new
                     { 
                         PlantaId = id,
                         Nombre = resultado.Nombre
@@ -288,6 +337,15 @@ namespace smartlunch_api.Services
                             try
                             {
                                 ctx.SaveChanges();
+
+                                // Comedor del tótem: único, se le quita a cualquier otro
+                                if (dto.es_totem)
+                                {
+                                    QuitarTotemAOtros(ctx, entity.id);
+                                    entity.es_totem = true;
+                                    ctx.SaveChanges();
+                                }
+
                                 transaction.Commit();
 
                                 // ===================== CONSTRUIR DTO DIRECTAMENTE (evitar query adicional) =====================
@@ -298,6 +356,7 @@ namespace smartlunch_api.Services
                                     Descripcion = entity.descripcion,
                                     Activo = !entity.deletemark,
                                     IsDefault = entity.is_default,
+                                    EsTotem = entity.es_totem,
                                     CreateDate = entity.createdate,
                                     CreateUser = entity.createuser,
                                     UpdateDate = entity.updatedate,
@@ -422,6 +481,12 @@ namespace smartlunch_api.Services
 
                             try
                             {
+                                // Comedor del tótem: único. Primero se le quita a los demás (y se guarda), después se marca este.
+                                if (dto.es_totem == true && !entity.es_totem)
+                                    QuitarTotemAOtros(ctx, entity.id);
+                                if (dto.es_totem.HasValue)
+                                    entity.es_totem = dto.es_totem.Value;
+
                                 ctx.SaveChanges();
                                 transaction.Commit();
 
@@ -558,6 +623,8 @@ namespace smartlunch_api.Services
                             }
 
                             entity.deletemark = true;
+                            // Un comedor dado de baja deja de ser el del tótem (al reactivarlo hay que volver a marcarlo)
+                            entity.es_totem = false;
                             entity.updatedate = DateTime.Now;
                             entity.updateuser = username;
 
@@ -732,7 +799,8 @@ namespace smartlunch_api.Services
                             Nombre = p.nombre,
                             Descripcion = p.descripcion,
                             Deletemark = p.deletemark,
-                            IsDefault = p.is_default
+                            IsDefault = p.is_default,
+                            EsTotem = p.es_totem
                         };
 
                     query = activo

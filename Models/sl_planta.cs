@@ -36,6 +36,12 @@ public class sl_planta
     /// </summary>
     public bool is_default { get; set; }
 
+    /// <summary>
+    /// Comedor del tótem: el tótem muestra el menú cargado para este comedor. Solo puede haber uno
+    /// (índice único filtrado UX_sl_planta_es_totem en la base).
+    /// </summary>
+    public bool es_totem { get; set; }
+
     // --- Navegaci�n (1:N con usuarios) ---
     public virtual ICollection<sl_usuario> usuarios { get; set; }
     public virtual ICollection<sl_centrodecosto> centrosdecosto { get; set; }

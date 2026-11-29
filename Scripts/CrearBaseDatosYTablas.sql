@@ -53,9 +53,14 @@ CREATE TABLE dbo.sl_planta (
     updateuser NVARCHAR(50) NULL,
     deletemark BIT NOT NULL CONSTRAINT DF_sl_planta_deletemark DEFAULT 0,
     is_default BIT NOT NULL CONSTRAINT DF_sl_planta_is_default DEFAULT 0,
+    es_totem BIT NOT NULL CONSTRAINT DF_sl_planta_es_totem DEFAULT 0,
     CONSTRAINT PK_sl_planta PRIMARY KEY (id),
     CONSTRAINT UQ_sl_planta_nombre UNIQUE (nombre)
 );
+
+-- Un solo comedor tótem (ver Agregar_es_totem_planta.sql)
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N''UX_sl_planta_es_totem'' AND object_id = OBJECT_ID(N''dbo.sl_planta''))
+CREATE UNIQUE INDEX UX_sl_planta_es_totem ON dbo.sl_planta (es_totem) WHERE es_totem = 1;
 
 IF OBJECT_ID(N''dbo.sl_plannutricional'', N''U'') IS NULL
 CREATE TABLE dbo.sl_plannutricional (
