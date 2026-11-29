@@ -18,7 +18,8 @@ namespace smartlunch_api.Services
     // ============================================
     public interface IServicioPlato
     {
-        PagedResultDto<PlatoListadoDto> ObtenerLista(int page, int pageSize, string search, bool estado);
+        /// <param name="conPrecio">true: con Costo de Venta y Costo Interno; false: les falta alguno; null: todos.</param>
+        PagedResultDto<PlatoListadoDto> ObtenerLista(int page, int pageSize, string search, bool estado, bool? conPrecio = null);
         PlatoDetalleDto ObtenerPorId(int id);
         PlatoDetalleDto CrearPlato(PlatoCreateDto dto, string username);
         void ActualizarPlato(PlatoUpdateDto dto, string username);
@@ -76,7 +77,8 @@ namespace smartlunch_api.Services
             int page,
             int pageSize,
             string search,
-            bool activo)
+            bool activo,
+            bool? conPrecio = null)
         {
             // ===================== VALIDACIÓN DE ENTRADA =====================
             if (page < 1) page = 1;
@@ -124,6 +126,12 @@ namespace smartlunch_api.Services
                     query = activo
                         ? query.Where(x => !x.Deletemark)
                         : query.Where(x => x.Deletemark);
+
+                    // Solapas: con precios (Costo de Venta y Costo Interno cargados) / sin precios (falta alguno)
+                    if (conPrecio == true)
+                        query = query.Where(x => x.Costo > 0 && x.CostoProveedor > 0);
+                    else if (conPrecio == false)
+                        query = query.Where(x => !(x.Costo > 0) || !(x.CostoProveedor > 0));
 
                     // Buscador por código / descripción / plan nutricional
                     if (!string.IsNullOrWhiteSpace(search))
@@ -261,6 +269,12 @@ namespace smartlunch_api.Services
 
             if (dto.CostoProveedor < 0)
                 throw new Exception("El costo de proveedor no puede ser negativo.");
+
+            // Costo de Venta y Costo Interno van juntos: los dos cargados o ninguno (0 = sin precio)
+            if ((dto.Costo > 0) != (dto.CostoProveedor > 0))
+                throw new Exception(dto.Costo > 0
+                    ? "Si carga el Costo de Venta también debe cargar el Costo Interno (o dejar los dos vacíos)."
+                    : "Si carga el Costo Interno también debe cargar el Costo de Venta (o dejar los dos vacíos).");
 
             try
             {
@@ -448,6 +462,12 @@ namespace smartlunch_api.Services
 
             if (dto.CostoProveedor < 0)
                 throw new Exception("El costo de proveedor no puede ser negativo.");
+
+            // Costo de Venta y Costo Interno van juntos: los dos cargados o ninguno (0 = sin precio)
+            if ((dto.Costo > 0) != (dto.CostoProveedor > 0))
+                throw new Exception(dto.Costo > 0
+                    ? "Si carga el Costo de Venta también debe cargar el Costo Interno (o dejar los dos vacíos)."
+                    : "Si carga el Costo Interno también debe cargar el Costo de Venta (o dejar los dos vacíos).");
 
             try
             {

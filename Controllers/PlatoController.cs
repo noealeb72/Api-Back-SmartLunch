@@ -30,6 +30,14 @@ namespace smartlunch_api.Controllers
         {
         }
 
+        /// <summary>
+        /// Cocina no ve ni carga Costo de Venta ni Costo Interno: los precios los administra el Administrador.
+        /// </summary>
+        private bool EsCocina()
+        {
+            return User != null && User.IsInRole("Cocina") && !User.IsInRole("Admin");
+        }
+
         // =========================
         // GET api/plato/lista
         // =========================
@@ -39,11 +47,22 @@ namespace smartlunch_api.Controllers
             int page = 1,
             int pageSize = 10,
             string search = null,
-            bool activo = true)
+            bool activo = true,
+            bool? conPrecio = null)
         {
             try
             {
-                var result = _servicioPlato.ObtenerLista(page, pageSize, search, activo);
+                var esCocina = EsCocina();
+                // Cocina: sin solapas por precio y sin precios en la respuesta
+                var result = _servicioPlato.ObtenerLista(page, pageSize, search, activo, esCocina ? null : conPrecio);
+                if (esCocina && result?.items != null)
+                {
+                    foreach (var item in result.items)
+                    {
+                        item.Costo = null;
+                        item.CostoProveedor = null;
+                    }
+                }
                 return JsonOk(result);
             }
             catch
@@ -64,6 +83,12 @@ namespace smartlunch_api.Controllers
                 var dto = _servicioPlato.ObtenerPorId(id);
                 if (dto == null)
                     return JsonError("Plato no encontrado.", HttpStatusCode.NotFound);
+
+                if (EsCocina())
+                {
+                    dto.Costo = 0;
+                    dto.CostoProveedor = 0;
+                }
 
                 return JsonOk(dto);
             }
@@ -143,7 +168,7 @@ namespace smartlunch_api.Controllers
         // =========================
         // POST api/plato/crear
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("crear")]
         public HttpResponseMessage Crear([FromBody] PlatoCreateDto dto)
@@ -153,8 +178,20 @@ namespace smartlunch_api.Controllers
 
             try
             {
+                // Cocina no carga precios: el plato queda sin precios hasta que el Administrador los cargue
+                if (EsCocina())
+                {
+                    dto.Costo = 0;
+                    dto.CostoProveedor = 0;
+                }
+
                 var username = ObtenerNombreUsuario();
                 var creado = _servicioPlato.CrearPlato(dto, username);
+                if (EsCocina() && creado != null)
+                {
+                    creado.Costo = 0;
+                    creado.CostoProveedor = 0;
+                }
 
                 return JsonOk(creado, HttpStatusCode.Created);
             }
@@ -167,7 +204,7 @@ namespace smartlunch_api.Controllers
         // =========================
         // PUT api/plato/actualizar
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPut]
         [Route("actualizar")]
         public HttpResponseMessage Actualizar([FromBody] PlatoUpdateDto dto)
@@ -177,6 +214,16 @@ namespace smartlunch_api.Controllers
 
             try
             {
+                // Cocina no modifica precios: se conservan los que ya tiene el plato
+                if (EsCocina())
+                {
+                    var actual = _servicioPlato.ObtenerPorId(dto.Id);
+                    if (actual == null)
+                        return JsonError("Plato no encontrado.", HttpStatusCode.NotFound);
+                    dto.Costo = actual.Costo;
+                    dto.CostoProveedor = actual.CostoProveedor;
+                }
+
                 var username = ObtenerNombreUsuario();
                 _servicioPlato.ActualizarPlato(dto, username);
 
@@ -191,7 +238,7 @@ namespace smartlunch_api.Controllers
         // =========================
         // POST api/plato/baja
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("baja")]
         public HttpResponseMessage Eliminar(int id)
@@ -215,7 +262,7 @@ namespace smartlunch_api.Controllers
         // =========================
         // POST api/plato/activar
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("activar")]
         public HttpResponseMessage Activar(int id)
@@ -307,7 +354,7 @@ namespace smartlunch_api.Controllers
         // =========================
         // POST api/subir-foto
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("subir-foto")]
         public IHttpActionResult SubirFoto()
@@ -365,7 +412,7 @@ namespace smartlunch_api.Controllers
         // DELETE api/plato/eliminar-foto
         // Elimina un archivo de imagen del servidor
         // =========================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpDelete]
         [Route("eliminar-foto")]
         public HttpResponseMessage EliminarFoto([FromBody] EliminarFotoDto dto)
@@ -425,6 +472,9 @@ namespace smartlunch_api.Controllers
 
             try
             {
+                if (EsCocina())
+                    request.IncluirImporte = false;
+
                 var datos = _servicioPlato.ObtenerDatosImpresion(request);
                 return JsonOk(datos);
             }
