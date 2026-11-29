@@ -57,6 +57,27 @@ namespace smartlunch_api.Services
         }
 
         /// <summary>
+        /// Indica si el nombre de jerarquía corresponde al perfil Administrador.
+        /// </summary>
+        private static bool EsJerarquiaAdmin(string nombre)
+        {
+            var n = nombre?.Trim();
+            return string.Equals(n, "Admin", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "Administrador", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Administrador principal: el usuario dueño del login por defecto ("admin"). Es el único que
+        /// puede tener perfil Admin y no se puede modificar ni dar de baja.
+        /// </summary>
+        private static bool EsAdministradorPrincipal(DataContext ctx, int usuarioId)
+        {
+            return ctx.sl_login.Any(l => l.usuario_id == usuarioId
+                                         && !l.deletemark
+                                         && l.username == DatabaseSeeder.AdminUsername);
+        }
+
+        /// <summary>
         /// Maneja excepciones de validación de Entity Framework y genera mensajes descriptivos
         /// </summary>
         private Exception HandleValidationException(DbEntityValidationException ex, string operacion)
@@ -754,6 +775,13 @@ namespace smartlunch_api.Services
                                 throw new Exception("La jerarquía seleccionada no existe.");
                             }
 
+                            // Solo existe un administrador por defecto: no se cargan más usuarios con perfil Admin
+                            if (EsJerarquiaAdmin(jerarquia.nombre))
+                            {
+                                _logger?.LogWarning("CrearUsuario: Intento de crear usuario con perfil Admin", new { JerarquiaId = dto.JerarquiaId });
+                                throw new Exception("Perfil inválido: no se pueden crear usuarios con perfil Administrador. Utilice el perfil Gerencia.");
+                            }
+
                             // Determinar createuser según si tiene username/password o no (siempre en minúsculas)
                             bool tieneCredenciales = !string.IsNullOrWhiteSpace(dto.Username) && 
                                                     !string.IsNullOrWhiteSpace(dto.Password);
@@ -991,6 +1019,12 @@ namespace smartlunch_api.Services
                                 throw new Exception("Usuario no encontrado.");
                             }
 
+                            if (EsAdministradorPrincipal(ctx, entity.id))
+                            {
+                                _logger?.LogWarning("ActualizarUsuario: Intento de modificar el administrador principal", new { UsuarioId = dto.Id });
+                                throw new Exception("Operación inválida: el administrador principal no puede ser modificado.");
+                            }
+
                             // DNI / legajo / CUIL duplicado (excluyendo el mismo) - dentro de transacción
                             var existeDni = ctx.sl_usuario.Any(u => u.id != dto.Id && u.dni == dto.Dni && !u.deletemark);
                             if (existeDni)
@@ -1060,11 +1094,21 @@ namespace smartlunch_api.Services
 
                             if (dto.JerarquiaId.HasValue && dto.JerarquiaId.Value > 0)
                             {
-                                var existeJerarquia = ctx.sl_jerarquia.Any(j => j.id == dto.JerarquiaId.Value && !j.deletemark);
-                                if (!existeJerarquia)
+                                var jerarquiaNueva = ctx.sl_jerarquia
+                                    .Where(j => j.id == dto.JerarquiaId.Value && !j.deletemark)
+                                    .Select(j => new { j.id, j.nombre })
+                                    .FirstOrDefault();
+                                if (jerarquiaNueva == null)
                                 {
                                     _logger?.LogWarning("ActualizarUsuario: Jerarquía no encontrada", new { JerarquiaId = dto.JerarquiaId });
                                     throw new Exception("La jerarquía seleccionada no existe.");
+                                }
+
+                                // Se puede conservar el perfil Admin de un usuario que ya lo tenía, pero no asignarlo a otros
+                                if (EsJerarquiaAdmin(jerarquiaNueva.nombre) && entity.jerarquia_id != jerarquiaNueva.id)
+                                {
+                                    _logger?.LogWarning("ActualizarUsuario: Intento de asignar perfil Admin", new { UsuarioId = dto.Id, JerarquiaId = dto.JerarquiaId });
+                                    throw new Exception("Perfil inválido: no se puede asignar el perfil Administrador. Utilice el perfil Gerencia.");
                                 }
                             }
 
@@ -1169,6 +1213,12 @@ namespace smartlunch_api.Services
                             {
                                 _logger?.LogWarning("EliminarUsuario: Usuario no encontrado", new { UsuarioId = id });
                                 throw new Exception("Usuario no encontrado.");
+                            }
+
+                            if (EsAdministradorPrincipal(ctx, entity.id))
+                            {
+                                _logger?.LogWarning("EliminarUsuario: Intento de eliminar el administrador principal", new { UsuarioId = id });
+                                throw new Exception("Operación inválida: el administrador principal no puede ser eliminado.");
                             }
 
                             entity.deletemark = true;
