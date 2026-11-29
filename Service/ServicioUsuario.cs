@@ -702,9 +702,10 @@ namespace smartlunch_api.Services
                             if (!dto.Plannutricional_id.HasValue || dto.Plannutricional_id.Value <= 0)
                                 throw new Exception("El plan nutricional es obligatorio.");
 
-                            //PLANTA
-                            if (!dto.PlantaId.HasValue || dto.PlantaId.Value <= 0)
-                                throw new Exception("Planta es obligatorio.");
+                            //PLANTA (comedor): opcional. Un usuario sin comedor ve en la web el menú de todos los
+                            // comedores y en el tótem el del comedor marcado como tótem.
+                            if (dto.PlantaId.HasValue && dto.PlantaId.Value <= 0)
+                                dto.PlantaId = null;
 
                             //CENTRO COSTO
                             if (!dto.CentroCostoId.HasValue || dto.CentroCostoId.Value <= 0)
@@ -724,10 +725,12 @@ namespace smartlunch_api.Services
                                 .Select(p => new { p.id, p.nombre })
                                 .FirstOrDefault();
 
-                            var planta = ctx.sl_planta
-                                .Where(p => p.id == dto.PlantaId.Value && !p.deletemark)
-                                .Select(p => new { p.id, p.nombre })
-                                .FirstOrDefault();
+                            var planta = dto.PlantaId.HasValue
+                                ? ctx.sl_planta
+                                    .Where(p => p.id == dto.PlantaId.Value && !p.deletemark)
+                                    .Select(p => new { p.id, p.nombre })
+                                    .FirstOrDefault()
+                                : null;
 
                             var centroCosto = ctx.sl_centrodecosto
                                 .Where(c => c.id == dto.CentroCostoId.Value && !c.deletemark)
@@ -751,7 +754,7 @@ namespace smartlunch_api.Services
                                 throw new Exception("El plan nutricional seleccionado no existe.");
                             }
 
-                            if (planta == null)
+                            if (dto.PlantaId.HasValue && planta == null)
                             {
                                 _logger?.LogWarning("CrearUsuario: Planta no encontrada", new { PlantaId = dto.PlantaId });
                                 throw new Exception("La planta seleccionada no existe.");
@@ -930,7 +933,7 @@ namespace smartlunch_api.Services
                                 Plannutricional_id = entity.plannutricional_id,
                                 PlanNutricionalNombre = plan.nombre,
                                 PlantaId = entity.planta_id,
-                                PlantaNombre = planta.nombre,
+                                PlantaNombre = planta?.nombre,
                                 CentroCostoId = entity.centrodecosto_id,
                                 CentroCostoNombre = centroCosto.nombre,
                                 ProyectoId = entity.proyecto_id,
@@ -1121,7 +1124,8 @@ namespace smartlunch_api.Services
                             entity.fechaingreso = dto.FechaIngreso;
                             entity.contrato = dto.Contrato;
                             entity.plannutricional_id = dto.Plannutricional_id;
-                            entity.planta_id = dto.PlantaId;
+                            // Comedor opcional: null o 0 = sin comedor
+                            entity.planta_id = dto.PlantaId.HasValue && dto.PlantaId.Value > 0 ? dto.PlantaId : null;
                             entity.centrodecosto_id = dto.CentroCostoId;
                             entity.proyecto_id = dto.ProyectoId;
                             entity.jerarquia_id = dto.JerarquiaId;

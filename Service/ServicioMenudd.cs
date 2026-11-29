@@ -1029,8 +1029,9 @@ namespace smartlunch_api.Services
             string estadoComanda = null)
         {
             // ===================== VALIDACIÓN DE ENTRADA =====================
+            // Sin comedor (null o 0): menú de todos los comedores (usuario sin comedor asignado)
             if (plantaId <= 0)
-                throw new Exception("El ID de planta debe ser mayor a 0.");
+                plantaId = null;
 
             if (turnoId <= 0)
                 throw new Exception("El ID de turno debe ser mayor a 0.");
@@ -1162,8 +1163,9 @@ namespace smartlunch_api.Services
             int? usuarioId = null,
             string estadoComanda = null)
         {
+            // Sin comedor (null o 0): menú de todos los comedores (usuario sin comedor asignado)
             if (plantaId <= 0)
-                throw new Exception("El ID de planta debe ser mayor a 0.");
+                plantaId = null;
 
             if (turnoId <= 0)
                 throw new Exception("El ID de turno debe ser mayor a 0.");

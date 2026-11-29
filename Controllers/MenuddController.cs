@@ -100,7 +100,7 @@ namespace smartlunch_api.Controllers
         // ============================================
         // POST api/menudd/crear
         // ============================================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("crear")]
         public HttpResponseMessage CrearMenu([FromBody] MenuddCreateDto dto)
@@ -125,7 +125,7 @@ namespace smartlunch_api.Controllers
         // POST api/menudd/crear-multiples
         // Inserta varios menús del día (uno por uno)
         // ============================================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("crear-multiples")]
         public HttpResponseMessage CrearMenusMultiples([FromBody] MenuddCrearMultiplesRequestDto request)
@@ -152,7 +152,7 @@ namespace smartlunch_api.Controllers
         // ============================================
         // PUT api/menudd/actualizar
         // ============================================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPut]
         [Route("actualizar")]
         public HttpResponseMessage ActualizarMenu([FromBody] MenuddUpdateDto dto)
@@ -176,7 +176,7 @@ namespace smartlunch_api.Controllers
         // ============================================
         // POST api/menudd/eliminar
         // ============================================
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("baja")]
         public HttpResponseMessage EliminarMenu(int id)
@@ -197,7 +197,7 @@ namespace smartlunch_api.Controllers
             }
         }
 
-        [AuthorizeWith403ForForbidden(Roles = "Cocina")]
+        [AuthorizeWith403ForForbidden(Roles = "Cocina,Admin")]
         [HttpPost]
         [Route("activar")]
         public HttpResponseMessage ActivarMenu(int id)
@@ -315,7 +315,8 @@ namespace smartlunch_api.Controllers
                 // Por defecto, el comedor propio del usuario. Si pide otro (ej. cocinero viendo
                 // otro comedor), solo se acepta si realmente hay menú cargado ahí para su jerarquía
                 // y turno — no se confía en el plantaId del cliente a ciegas.
-                int plantaIdAUsar = (int)usuario.PlantaId;
+                // Usuario sin comedor: 0 = menú de todos los comedores (ObtenerMenuPorTurno sin filtro de planta)
+                int plantaIdAUsar = usuario.PlantaId ?? 0;
                 if (plantaId.HasValue && plantaId.Value > 0 && plantaId.Value != plantaIdAUsar)
                 {
                     var comedoresDisponibles = _servicioMenudd.ObtenerComedoresDisponibles(
