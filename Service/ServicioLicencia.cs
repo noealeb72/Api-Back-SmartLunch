@@ -45,6 +45,17 @@ namespace smartlunch_api.Services
         public const string MensajeLicenciaInvalida =
             "La licencia del sistema no es válida para este servidor, por favor contáctese con el proveedor de su sistema";
 
+        public const string CodigoNoEncontrada = "LICENCIA_NO_ENCONTRADA";
+        public const string CodigoInvalida = "LICENCIA_INVALIDA";
+        public const string CodigoMacNoCoincide = "MAC_NO_COINCIDE";
+        public const string CodigoUsuariosExcedidos = "USUARIOS_EXCEDIDOS";
+
+        // Las MACs del servidor se cachean: la consulta WMI cuesta y se ejecutaría en cada login y refresh.
+        private static readonly TimeSpan DuracionCacheMacs = TimeSpan.FromMinutes(5);
+        private static readonly object LockMacs = new object();
+        private static HashSet<string> _macsCache;
+        private static DateTime _macsCacheHastaUtc;
+
         private const string CarpetaLicencia = "Licencias";
         private const string ArchivoMac = "mac.txt";
         private const string ArchivoLicencia = "license.dat";
@@ -61,7 +72,7 @@ namespace smartlunch_api.Services
             if (dir == null)
             {
                 logger?.LogWarning("Licencia: no se encontraron mac.txt / license.dat en %ProgramData%\\Licencias ni %APPDATA%\\Licencias");
-                return Error("LICENCIA_NO_ENCONTRADA", MensajeLicenciaInvalida);
+                return Error(CodigoNoEncontrada, MensajeLicenciaInvalida);
             }
 
             // 2) MAC guardada
@@ -75,12 +86,12 @@ namespace smartlunch_api.Services
             catch (Exception ex)
             {
                 logger?.LogError("Licencia: no se pudieron leer los archivos de licencia", ex, new { Directorio = dir });
-                return Error("LICENCIA_NO_ENCONTRADA", MensajeLicenciaInvalida);
+                return Error(CodigoNoEncontrada, MensajeLicenciaInvalida);
             }
 
             // 3) La MAC guardada debe pertenecer a una placa de red de este servidor
             var macNormalizada = NormalizarMac(macGuardada);
-            var macsServidor = ObtenerMacsServidor();
+            var macsServidor = ObtenerMacsServidorCacheadas();
             if (string.IsNullOrEmpty(macNormalizada) || !macsServidor.Contains(macNormalizada))
             {
                 logger?.LogWarning("Licencia: la MAC licenciada no coincide con ninguna placa de red del servidor", new
@@ -88,7 +99,7 @@ namespace smartlunch_api.Services
                     MacLicencia = macGuardada,
                     MacsServidor = string.Join(",", macsServidor)
                 });
-                return Error("MAC_NO_COINCIDE", MensajeLicenciaInvalida);
+                return Error(CodigoMacNoCoincide, MensajeLicenciaInvalida);
             }
 
             // 4) Descifrar license.dat con SHA-256(MAC) y obtener cantidad de usuarios
@@ -105,7 +116,7 @@ namespace smartlunch_api.Services
             catch (Exception ex)
             {
                 logger?.LogError("Licencia: license.dat inválido, adulterado o no corresponde a la MAC", ex);
-                return Error("LICENCIA_INVALIDA", MensajeLicenciaInvalida);
+                return Error(CodigoInvalida, MensajeLicenciaInvalida);
             }
 
             // 5) Usuarios activos (mismo criterio que el listado "solo activos": login activo y no borrado, usuario no borrado).
@@ -129,7 +140,7 @@ namespace smartlunch_api.Services
                 return new ResultadoLicencia
                 {
                     Ok = false,
-                    Codigo = "USUARIOS_EXCEDIDOS",
+                    Codigo = CodigoUsuariosExcedidos,
                     Mensaje = MensajeUsuariosExcedidos,
                     UsuariosLicenciados = usuariosLicenciados,
                     UsuariosActivos = usuariosActivos
@@ -175,6 +186,25 @@ namespace smartlunch_api.Services
             if (string.IsNullOrWhiteSpace(mac)) return null;
             var hex = new string(mac.Where(Uri.IsHexDigit).ToArray()).ToUpperInvariant();
             return hex.Length == 12 ? hex : null;
+        }
+
+        /// <summary>
+        /// MACs del servidor con caché de 5 minutos. Si no se obtuvo ninguna, no se cachea (se reintenta en el próximo login).
+        /// Se devuelve siempre una copia para que nadie modifique el conjunto compartido.
+        /// </summary>
+        private static HashSet<string> ObtenerMacsServidorCacheadas()
+        {
+            lock (LockMacs)
+            {
+                if (_macsCache == null || DateTime.UtcNow >= _macsCacheHastaUtc)
+                {
+                    var macs = ObtenerMacsServidor();
+                    _macsCache = macs.Count > 0 ? macs : null;
+                    _macsCacheHastaUtc = DateTime.UtcNow.Add(DuracionCacheMacs);
+                    return new HashSet<string>(macs, StringComparer.OrdinalIgnoreCase);
+                }
+                return new HashSet<string>(_macsCache, StringComparer.OrdinalIgnoreCase);
+            }
         }
 
         /// <summary>

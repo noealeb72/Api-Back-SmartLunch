@@ -844,33 +844,9 @@ namespace smartlunch_api.Services
 
                     // ===================== CONTROL DE LICENCIA =====================
                     // MAC del servidor = MAC licenciada (Instalador-Licencias) y usuarios activos <= usuarios adquiridos
-                    var licencia = ServicioLicencia.Validar(ctx, _logger);
-
-                    // Usuarios excedidos: el Admin puede ingresar (con aviso) para dar de baja a los usuarios sobrantes.
-                    // MAC distinta / licencia inválida: se bloquea a todos (no se resuelve desde la aplicación).
-                    var esAdmin = JerarquiaRolHelper.RolDesdeJerarquia(data.Usuario.jerarquia_id) == "Admin";
-                    string advertenciaLicencia = null;
-                    if (!licencia.Ok && licencia.Codigo == "USUARIOS_EXCEDIDOS" && esAdmin)
+                    if (!PermitidoPorLicencia(ctx, data.Login, data.Usuario.jerarquia_id, "Autenticar",
+                            out var licencia, out var advertenciaLicencia))
                     {
-                        advertenciaLicencia =
-                            $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos. " +
-                            "Como administrador puede ingresar para dar de baja a los usuarios excedentes.";
-                        _logger?.LogWarning("Autenticar: Admin ingresa con usuarios excedidos", new
-                        {
-                            LoginId = data.Login.id,
-                            licencia.UsuariosActivos,
-                            licencia.UsuariosLicenciados
-                        });
-                    }
-                    else if (!licencia.Ok)
-                    {
-                        _logger?.LogWarning("Autenticar: Login rechazado por licencia", new
-                        {
-                            LoginId = data.Login.id,
-                            Codigo = licencia.Codigo,
-                            licencia.UsuariosActivos,
-                            licencia.UsuariosLicenciados
-                        });
                         return new LoginAuthResultDto
                         {
                             Ok = false,
@@ -1007,6 +983,13 @@ namespace smartlunch_api.Services
                     return null;
                 }
 
+                // La renovación equivale a un nuevo ingreso: misma regla de licencia que el login, para que una sesión
+                // abierta (refresh token de varios días) no siga funcionando con la licencia excedida o inválida.
+                if (!PermitidoPorLicencia(ctx, login, usuario.jerarquia_id, "RefreshToken", out _, out _))
+                {
+                    return null;
+                }
+
                 _logger?.LogInformation("[RefreshToken Servicio] Paso 7: Usuario válido. UsuarioId={UsuarioId}. Rotación: revocando token anterior y creando uno nuevo.", usuario.id);
 
                 // Rotación: revocar el refresh token usado y crear uno nuevo
@@ -1042,6 +1025,52 @@ namespace smartlunch_api.Services
                     RefreshToken = newRefreshValue
                 };
             }
+        }
+
+        // ===================== Helper de licencia =====================
+
+        /// <summary>
+        /// Aplica la licencia a un login con credenciales ya validadas. Devuelve false si debe rechazarse.
+        ///  - MAC distinta / licencia inválida o ausente: se rechaza a todos (no se resuelve desde la aplicación).
+        ///  - Usuarios excedidos: se rechaza salvo al Admin (ingresa con aviso para dar de baja a los sobrantes) y al
+        ///    login técnico de la integración SmartTime, que no cuenta como usuario y no debe cortar la sincronización.
+        /// </summary>
+        private bool PermitidoPorLicencia(DataContext ctx, sl_login login, int? jerarquiaId, string origen,
+            out ResultadoLicencia licencia, out string advertencia)
+        {
+            advertencia = null;
+            licencia = ServicioLicencia.Validar(ctx, _logger);
+            if (licencia.Ok)
+                return true;
+
+            if (licencia.Codigo == ServicioLicencia.CodigoUsuariosExcedidos)
+            {
+                if (string.Equals(login.username, DatabaseSeeder.SmartTimeUsername, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                if (JerarquiaRolHelper.RolDesdeJerarquia(jerarquiaId) == "Admin")
+                {
+                    advertencia =
+                        $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos. " +
+                        "Como administrador puede ingresar para dar de baja a los usuarios excedentes.";
+                    _logger?.LogWarning(origen + ": Admin ingresa con usuarios excedidos", new
+                    {
+                        LoginId = login.id,
+                        licencia.UsuariosActivos,
+                        licencia.UsuariosLicenciados
+                    });
+                    return true;
+                }
+            }
+
+            _logger?.LogWarning(origen + ": Rechazado por licencia", new
+            {
+                LoginId = login.id,
+                Codigo = licencia.Codigo,
+                licencia.UsuariosActivos,
+                licencia.UsuariosLicenciados
+            });
+            return false;
         }
 
         // ===================== Helpers de password =====================
