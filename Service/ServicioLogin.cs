@@ -572,6 +572,12 @@ namespace smartlunch_api.Services
                                 throw new Exception("Login no encontrado.");
                             }
 
+                            if (string.Equals(entity.username, DatabaseSeeder.AdminUsername, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _logger?.LogWarning("EliminarLogin: Intento de eliminar el login del administrador principal", new { LoginId = id });
+                                throw new Exception("Operación inválida: el login del administrador principal no puede ser eliminado.");
+                            }
+
                             entity.deletemark = true;
                             entity.activo = false;
                             entity.updatedate = DateTime.Now;
@@ -836,6 +842,43 @@ namespace smartlunch_api.Services
                         };
                     }
 
+                    // ===================== CONTROL DE LICENCIA =====================
+                    // MAC del servidor = MAC licenciada (Instalador-Licencias) y usuarios activos <= usuarios adquiridos
+                    var licencia = ServicioLicencia.Validar(ctx, _logger);
+
+                    // Usuarios excedidos: el Admin puede ingresar (con aviso) para dar de baja a los usuarios sobrantes.
+                    // MAC distinta / licencia inválida: se bloquea a todos (no se resuelve desde la aplicación).
+                    var esAdmin = JerarquiaRolHelper.RolDesdeJerarquia(data.Usuario.jerarquia_id) == "Admin";
+                    string advertenciaLicencia = null;
+                    if (!licencia.Ok && licencia.Codigo == "USUARIOS_EXCEDIDOS" && esAdmin)
+                    {
+                        advertenciaLicencia =
+                            $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos. " +
+                            "Como administrador puede ingresar para dar de baja a los usuarios excedentes.";
+                        _logger?.LogWarning("Autenticar: Admin ingresa con usuarios excedidos", new
+                        {
+                            LoginId = data.Login.id,
+                            licencia.UsuariosActivos,
+                            licencia.UsuariosLicenciados
+                        });
+                    }
+                    else if (!licencia.Ok)
+                    {
+                        _logger?.LogWarning("Autenticar: Login rechazado por licencia", new
+                        {
+                            LoginId = data.Login.id,
+                            Codigo = licencia.Codigo,
+                            licencia.UsuariosActivos,
+                            licencia.UsuariosLicenciados
+                        });
+                        return new LoginAuthResultDto
+                        {
+                            Ok = false,
+                            Mensaje = licencia.Mensaje,
+                            CodigoLicencia = licencia.Codigo
+                        };
+                    }
+
                     // JWT debe estar configurado
                     if (string.IsNullOrWhiteSpace(_jwtSecret))
                     {
@@ -897,7 +940,8 @@ namespace smartlunch_api.Services
                         Activo = true,
                         Token = token,
                         RefreshToken = refreshTokenValue,
-                        RequiereCambioClave = requiereCambioClave
+                        RequiereCambioClave = requiereCambioClave,
+                        AdvertenciaLicencia = advertenciaLicencia
                     };
                 }
             }

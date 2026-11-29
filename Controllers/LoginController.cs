@@ -37,7 +37,12 @@ namespace smartlunch_api.Controllers
         }
 
         // Constructor por defecto (para compatibilidad, Unity lo usará)
-        public LoginController() : this(new ServicioLogin(), new SerilogLoggerService(Serilog.Log.Logger))
+        public LoginController() : this(new SerilogLoggerService(Serilog.Log.Logger))
+        {
+        }
+
+        // El servicio recibe el mismo logger: así se registran las excepciones internas de Autenticar (BD, licencia, etc.)
+        private LoginController(ILoggerService logger) : this(new ServicioLogin(logger), logger)
         {
         }
 
@@ -85,6 +90,23 @@ namespace smartlunch_api.Controllers
                 model.Username, clientIp);
 
             var result = _service.Autenticar(model);
+
+            // El servicio devuelve Ok=false (no null) ante credenciales inválidas, licencia o error interno
+            if (result != null && !result.Ok)
+            {
+                _logger.LogWarning("Login rechazado para usuario: {Username} desde IP: {ClientIp}. Motivo: {Mensaje}",
+                    model.Username, clientIp, result.Mensaje);
+
+                // Solo las credenciales inválidas cuentan para el rate limit (no la licencia ni errores del servidor)
+                if (string.IsNullOrEmpty(result.CodigoLicencia) &&
+                    result.Mensaje == "Usuario o contraseña incorrectos.")
+                {
+                    RateLimitAttribute.RecordFailedAttempt(clientIp);
+                    RateLimitAttribute.RecordFailedAttemptByUsername(model.Username);
+                }
+
+                return JsonOk(result);
+            }
 
             if (result == null)
             {
