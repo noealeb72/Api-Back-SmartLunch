@@ -269,6 +269,7 @@
     <Compile Include="Controllers\SmartTimeController.cs" />
     <Compile Include="Controllers\TurnoController.cs" />
     <Compile Include="Controllers\JerarquiaController.cs" />
+    <Compile Include="Controllers\LicenciaController.cs" />
     <Compile Include="Controllers\UsuarioController.cs" />
     <Compile Include="Controllers\LoginController.cs" />
     <Compile Include="Dtos\BiostarDto.cs" />
@@ -336,6 +337,7 @@
     <Compile Include="Service\ServicioFichada.cs" />
     <Compile Include="Service\ServicioInicio.cs" />
     <Compile Include="Service\ServicioJerarquia.cs" />
+    <Compile Include="Service\ServicioAvisoLicencia.cs" />
     <Compile Include="Service\ServicioLicencia.cs" />
     <Compile Include="Service\ServicioLogin.cs" />
     <Compile Include="Service\ServicioMenudd.cs" />

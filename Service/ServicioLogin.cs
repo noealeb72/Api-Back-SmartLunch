@@ -1032,14 +1032,18 @@ namespace smartlunch_api.Services
         /// <summary>
         /// Aplica la licencia a un login con credenciales ya validadas. Devuelve false si debe rechazarse.
         ///  - MAC distinta / licencia inválida o ausente: se rechaza a todos (no se resuelve desde la aplicación).
-        ///  - Usuarios excedidos: se rechaza salvo al Admin (ingresa con aviso para dar de baja a los sobrantes) y al
-        ///    login técnico de la integración SmartTime, que no cuenta como usuario y no debe cortar la sincronización.
+        ///  - Usuarios excedidos: NO se bloquea a nadie (PR030 solo pide el cartel de Warning). Todos ingresan y reciben
+        ///    la advertencia para mostrar el cartel; el login técnico de la integración SmartTime ingresa sin advertencia.
         /// </summary>
         private bool PermitidoPorLicencia(DataContext ctx, sl_login login, int? jerarquiaId, string origen,
             out ResultadoLicencia licencia, out string advertencia)
         {
             advertencia = null;
             licencia = ServicioLicencia.Validar(ctx, _logger);
+
+            // Mail a Admin y Gerencia si los usuarios activos llegaron o superaron la licencia (uno por día como máximo).
+            ServicioAvisoLicencia.VerificarYAvisar(ctx, licencia, origen, _logger);
+
             if (licencia.Ok)
                 return true;
 
@@ -1048,19 +1052,20 @@ namespace smartlunch_api.Services
                 if (string.Equals(login.username, DatabaseSeeder.SmartTimeUsername, StringComparison.OrdinalIgnoreCase))
                     return true;
 
-                if (JerarquiaRolHelper.RolDesdeJerarquia(jerarquiaId) == "Admin")
+                // No se bloquea a nadie: todos ingresan con el cartel de Warning (texto de la PR030).
+                // Admin y Gerencia (los que crean usuarios) ven además la cantidad y van a Usuarios.
+                var rol = JerarquiaRolHelper.RolDesdeJerarquia(jerarquiaId);
+                advertencia = (rol == "Admin" || rol == "Gerencia")
+                    ? $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos."
+                    : licencia.Mensaje + ".";
+                _logger?.LogWarning(origen + ": ingresa con usuarios excedidos", new
                 {
-                    advertencia =
-                        $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos. " +
-                        "Como administrador puede ingresar para dar de baja a los usuarios excedentes.";
-                    _logger?.LogWarning(origen + ": Admin ingresa con usuarios excedidos", new
-                    {
-                        LoginId = login.id,
-                        licencia.UsuariosActivos,
-                        licencia.UsuariosLicenciados
-                    });
-                    return true;
-                }
+                    LoginId = login.id,
+                    Rol = rol,
+                    licencia.UsuariosActivos,
+                    licencia.UsuariosLicenciados
+                });
+                return true;
             }
 
             _logger?.LogWarning(origen + ": Rechazado por licencia", new
