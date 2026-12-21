@@ -4,8 +4,6 @@ using System.Configuration;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Mail;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Hosting;
@@ -13,53 +11,23 @@ using smartlunch_api.Models;
 
 namespace smartlunch_api.Services
 {
-    /// <summary>
-    /// Aviso por mail cuando la licencia llega a su tope de usuarios.
-    ///
-    /// Destinatarios: usuarios activos con perfil Admin (jerarquía 1) o Gerencia (jerarquía 4), que son los que
-    /// pueden crear usuarios, y que tengan email cargado. Opcionalmente, las direcciones de Licencia.AvisoMailCopia.
-    ///
-    /// Cuándo se manda:
-    ///  - TOPE     : usuarios activos == usuarios licenciados (por ejemplo, al crear o activar el usuario 80 de 80).
-    ///  - EXCEDIDO : usuarios activos  > usuarios licenciados (el caso del cartel de Warning en el login).
-    /// Se revisa en el login, en el refresh del token y después de crear o activar un usuario.
-    ///
-    /// Para no mandar un mail en cada login, se manda como máximo uno por día y por estado. Si en el mismo día
-    /// pasa de TOPE a EXCEDIDO se vuelve a avisar; de EXCEDIDO a TOPE no. El último aviso se guarda en
-    /// App_Data\aviso-licencia.txt para que un reinicio del sitio no lo repita.
-    ///
-    /// Configuración SMTP (appSettings; la contraseña va en appSettings.secrets.config):
-    ///   Smtp.Host, Smtp.Port (587), Smtp.EnableSsl (true), Smtp.User, Smtp.Password, Smtp.From
-    ///   Licencia.AvisoMailCopia (opcional, varias separadas por coma o punto y coma)
-    ///   Licencia.Empresa (opcional, nombre que aparece en el asunto)
-    /// Si no hay Smtp.Host, no se manda nada y queda registrado en el log.
-    ///
-    /// Un error al enviar nunca corta el login ni el alta de usuarios: solo queda en el log.
-    /// </summary>
     public static class ServicioAvisoLicencia
     {
-        public const string EstadoTope = "TOPE";
-        public const string EstadoExcedido = "EXCEDIDO";
-
-        private static readonly int[] JerarquiasQueCreanUsuarios = { 1, 4 }; // Admin, Gerencia
+        private const string ArchivoUltimoAviso = "aviso-licencia.txt";
+        private const string FormatoFecha = "yyyy-MM-dd";
 
         private static readonly object Lock = new object();
-        private static bool _estadoCargado;
-        private static DateTime _ultimoAvisoFecha;   // fecha (sin hora) del último aviso enviado
-        private static string _ultimoAvisoEstado;    // TOPE | EXCEDIDO
+        private static UltimoAviso _ultimoAviso;
         private static bool _enviando;
-        private static bool _avisoSinSmtpLogueado;
+        private static bool _sinSmtpRegistrado;
 
-        /// <summary>
-        /// Después de crear o activar un usuario: vuelve a validar la licencia y avisa si llegó al tope.
-        /// Nunca lanza excepción.
-        /// </summary>
+        public static Func<IServicioCorreo> CrearServicioCorreo { get; set; } = () => new ServicioCorreo();
+
         public static void VerificarDespuesDeAlta(DataContext ctx, string origen, ILoggerService logger)
         {
             try
             {
-                var licencia = ServicioLicencia.Validar(ctx, logger);
-                VerificarYAvisar(ctx, licencia, origen, logger);
+                VerificarYAvisar(ctx, ServicioLicencia.Validar(ctx, logger), origen, logger);
             }
             catch (Exception ex)
             {
@@ -67,133 +35,121 @@ namespace smartlunch_api.Services
             }
         }
 
-        /// <summary>
-        /// Con el resultado de ServicioLicencia.Validar: si los usuarios activos llegaron o superaron la licencia,
-        /// manda el mail (como máximo uno por día y por estado). Nunca lanza excepción.
-        /// </summary>
         public static void VerificarYAvisar(DataContext ctx, ResultadoLicencia licencia, string origen, ILoggerService logger)
         {
+            var reservado = false;
             try
             {
-                if (licencia == null || licencia.UsuariosLicenciados <= 0)
-                    return; // licencia inexistente / inválida / MAC: no es un tema de cantidad de usuarios
+                if (licencia == null) return;
 
-                string estado;
-                if (licencia.UsuariosActivos > licencia.UsuariosLicenciados) estado = EstadoExcedido;
-                else if (licencia.UsuariosActivos == licencia.UsuariosLicenciados) estado = EstadoTope;
-                else return;
+                var estado = licencia.Estado;
+                if (estado != EstadoLicencia.Tope && estado != EstadoLicencia.Excedido) return;
 
-                var smtp = ConfiguracionSmtp.Leer();
-                if (smtp == null)
+                var correo = CrearServicioCorreo();
+                if (!correo.Configurado)
                 {
-                    if (!_avisoSinSmtpLogueado)
-                    {
-                        _avisoSinSmtpLogueado = true;
-                        logger?.LogWarning("AvisoLicencia: la licencia llegó a su tope pero no hay Smtp.Host configurado; no se manda mail", new
-                        {
-                            Estado = estado,
-                            licencia.UsuariosActivos,
-                            licencia.UsuariosLicenciados
-                        });
-                    }
+                    RegistrarSinSmtp(estado, licencia, logger);
                     return;
                 }
 
                 var hoy = DateTime.Today;
-                lock (Lock)
-                {
-                    CargarEstadoGuardado(logger);
-                    if (_enviando || YaAvisadoHoy(hoy, estado))
-                        return;
-                    _enviando = true;
-                }
+                reservado = ReservarEnvio(hoy, estado, logger);
+                if (!reservado) return;
 
-                List<string> destinatarios;
-                try
-                {
-                    destinatarios = ObtenerDestinatarios(ctx);
-                }
-                catch
-                {
-                    lock (Lock) { _enviando = false; }
-                    throw;
-                }
-
+                var destinatarios = ObtenerDestinatarios(ctx);
                 if (destinatarios.Count == 0)
                 {
-                    lock (Lock) { _enviando = false; }
-                    logger?.LogWarning("AvisoLicencia: la licencia llegó a su tope pero ningún Admin ni Gerencia tiene email cargado", new
+                    LiberarEnvio();
+                    reservado = false;
+                    logger?.LogWarning("AvisoLicencia: ningún Admin ni Gerencia tiene email cargado", new
                     {
-                        Estado = estado,
+                        Estado = estado.ToString(),
                         licencia.UsuariosActivos,
                         licencia.UsuariosLicenciados
                     });
                     return;
                 }
 
-                var mensaje = ArmarMensaje(estado, licencia, smtp.Empresa);
-                var activos = licencia.UsuariosActivos;
-                var licenciados = licencia.UsuariosLicenciados;
-
-                // El envío va en segundo plano: el login o el alta no esperan al servidor de correo.
-                EjecutarEnSegundoPlano(() =>
-                {
-                    try
-                    {
-                        Enviar(smtp, destinatarios, mensaje.Asunto, mensaje.Cuerpo);
-                        lock (Lock)
-                        {
-                            _ultimoAvisoFecha = hoy;
-                            _ultimoAvisoEstado = estado;
-                            GuardarEstado(logger);
-                        }
-                        logger?.LogInformation("AvisoLicencia: mail enviado", new
-                        {
-                            Estado = estado,
-                            Origen = origen,
-                            UsuariosActivos = activos,
-                            UsuariosLicenciados = licenciados,
-                            Destinatarios = string.Join(", ", destinatarios)
-                        });
-                    }
-                    catch (Exception ex)
-                    {
-                        logger?.LogError("AvisoLicencia: no se pudo enviar el mail", ex, new
-                        {
-                            Estado = estado,
-                            Origen = origen,
-                            Destinatarios = string.Join(", ", destinatarios)
-                        });
-                    }
-                    finally
-                    {
-                        lock (Lock) { _enviando = false; }
-                    }
-                });
+                var asunto = ArmarAsunto(estado);
+                var cuerpo = ArmarCuerpo(estado, licencia);
+                EnSegundoPlano(() => Enviar(correo, destinatarios, asunto, cuerpo, hoy, estado, origen, logger));
+                reservado = false;
             }
             catch (Exception ex)
             {
+                if (reservado) LiberarEnvio();
                 logger?.LogError("AvisoLicencia: error al preparar el aviso (" + origen + ")", ex);
             }
         }
 
-        // ===================== HELPERS =====================
-
-        private static bool YaAvisadoHoy(DateTime hoy, string estado)
+        private static void Enviar(IServicioCorreo correo, List<string> destinatarios, string asunto, string cuerpo,
+            DateTime fecha, EstadoLicencia estado, string origen, ILoggerService logger)
         {
-            if (_ultimoAvisoFecha != hoy || string.IsNullOrEmpty(_ultimoAvisoEstado))
-                return false;
-            // Ya se avisó EXCEDIDO hoy: cubre también TOPE. Ya se avisó TOPE: solo se repite si ahora es EXCEDIDO.
-            return _ultimoAvisoEstado == EstadoExcedido || _ultimoAvisoEstado == estado;
+            try
+            {
+                correo.Enviar(destinatarios, asunto, cuerpo);
+                lock (Lock)
+                {
+                    _ultimoAviso = new UltimoAviso(fecha, estado);
+                    GuardarUltimoAviso(logger);
+                }
+                logger?.LogInformation("AvisoLicencia: mail enviado", new
+                {
+                    Estado = estado.ToString(),
+                    Origen = origen,
+                    Destinatarios = string.Join(", ", destinatarios)
+                });
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError("AvisoLicencia: no se pudo enviar el mail", ex, new
+                {
+                    Estado = estado.ToString(),
+                    Origen = origen
+                });
+            }
+            finally
+            {
+                LiberarEnvio();
+            }
+        }
+
+        private static bool ReservarEnvio(DateTime hoy, EstadoLicencia estado, ILoggerService logger)
+        {
+            lock (Lock)
+            {
+                if (_ultimoAviso == null) _ultimoAviso = LeerUltimoAviso(logger);
+                if (_enviando || _ultimoAviso.Cubre(hoy, estado)) return false;
+                _enviando = true;
+                return true;
+            }
+        }
+
+        private static void LiberarEnvio()
+        {
+            lock (Lock) { _enviando = false; }
+        }
+
+        private static void RegistrarSinSmtp(EstadoLicencia estado, ResultadoLicencia licencia, ILoggerService logger)
+        {
+            if (_sinSmtpRegistrado) return;
+            _sinSmtpRegistrado = true;
+            logger?.LogWarning("AvisoLicencia: la licencia llegó a su tope pero no hay SMTP configurado", new
+            {
+                Estado = estado.ToString(),
+                licencia.UsuariosActivos,
+                licencia.UsuariosLicenciados
+            });
         }
 
         private static List<string> ObtenerDestinatarios(DataContext ctx)
         {
+            var jerarquias = JerarquiaRolHelper.JerarquiasQueGestionanUsuarios;
             var mails =
                 (from u in ctx.sl_usuario
                  join l in ctx.sl_login on u.id equals l.usuario_id
                  where !u.deletemark && l.activo && !l.deletemark
-                       && u.jerarquia_id.HasValue && JerarquiasQueCreanUsuarios.Contains(u.jerarquia_id.Value)
+                       && u.jerarquia_id.HasValue && jerarquias.Contains(u.jerarquia_id.Value)
                        && u.email != null && u.email != ""
                  select u.email).ToList();
 
@@ -203,37 +159,27 @@ namespace smartlunch_api.Services
 
             return mails
                 .Select(m => m.Trim())
-                .Where(EsMailValido)
+                .Where(ServicioCorreo.EsDireccionValida)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
 
-        private static bool EsMailValido(string mail)
+        private static string ArmarAsunto(EstadoLicencia estado)
         {
-            if (string.IsNullOrWhiteSpace(mail)) return false;
-            try
-            {
-                return new MailAddress(mail).Address.Equals(mail, StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static (string Asunto, string Cuerpo) ArmarMensaje(string estado, ResultadoLicencia licencia, string empresa)
-        {
+            var empresa = ConfigurationManager.AppSettings["Licencia.Empresa"];
             var sufijo = string.IsNullOrWhiteSpace(empresa) ? "" : " - " + empresa.Trim();
-            var excedido = estado == EstadoExcedido;
-
-            var asunto = excedido
+            return estado == EstadoLicencia.Excedido
                 ? "SmartLunch: se superó la cantidad de usuarios de la licencia" + sufijo
                 : "SmartLunch: la licencia llegó a su tope de usuarios" + sufijo;
+        }
 
+        private static string ArmarCuerpo(EstadoLicencia estado, ResultadoLicencia licencia)
+        {
             var sb = new StringBuilder();
             sb.AppendLine("Hola,");
             sb.AppendLine();
-            if (excedido)
+
+            if (estado == EstadoLicencia.Excedido)
             {
                 sb.AppendLine(ServicioLicencia.MensajeUsuariosExcedidos + ".");
                 sb.AppendLine();
@@ -247,45 +193,17 @@ namespace smartlunch_api.Services
                 sb.AppendLine("Si se da de alta o se activa un usuario más, se superará la cantidad adquirida. " +
                               "Para ampliar la licencia, por favor contáctese con el proveedor de su sistema.");
             }
+
             sb.AppendLine();
             sb.AppendLine("Usuarios adquiridos: " + licencia.UsuariosLicenciados);
             sb.AppendLine("Usuarios activos: " + licencia.UsuariosActivos);
             sb.AppendLine("Fecha: " + DateTime.Now.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture));
             sb.AppendLine();
             sb.AppendLine("Este es un mensaje automático de SmartLunch. Se envía a los usuarios con perfil Administrador y Gerencia.");
-
-            return (asunto, sb.ToString());
+            return sb.ToString();
         }
 
-        private static void Enviar(ConfiguracionSmtp smtp, List<string> destinatarios, string asunto, string cuerpo)
-        {
-            using (var mail = new MailMessage())
-            {
-                mail.From = new MailAddress(smtp.From, "SmartLunch");
-                foreach (var d in destinatarios)
-                    mail.To.Add(d);
-                mail.Subject = asunto;
-                mail.Body = cuerpo;
-                mail.IsBodyHtml = false;
-                mail.SubjectEncoding = Encoding.UTF8;
-                mail.BodyEncoding = Encoding.UTF8;
-
-                using (var client = new SmtpClient(smtp.Host, smtp.Port))
-                {
-                    client.EnableSsl = smtp.EnableSsl;
-                    client.DeliveryMethod = SmtpDeliveryMethod.Network;
-                    client.Timeout = 30000;
-                    if (!string.IsNullOrEmpty(smtp.User))
-                    {
-                        client.UseDefaultCredentials = false;
-                        client.Credentials = new NetworkCredential(smtp.User, smtp.Password);
-                    }
-                    client.Send(mail);
-                }
-            }
-        }
-
-        private static void EjecutarEnSegundoPlano(Action accion)
+        private static void EnSegundoPlano(Action accion)
         {
             if (HostingEnvironment.IsHosted)
                 HostingEnvironment.QueueBackgroundWorkItem(_ => accion());
@@ -293,91 +211,67 @@ namespace smartlunch_api.Services
                 Task.Run(accion);
         }
 
-        // ---------- Último aviso persistido (App_Data\aviso-licencia.txt, formato "yyyy-MM-dd|ESTADO") ----------
-
-        private static string RutaEstado()
+        private static string RutaUltimoAviso()
         {
             var appData = HostingEnvironment.IsHosted
                 ? HostingEnvironment.MapPath("~/App_Data")
                 : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "App_Data");
-            return Path.Combine(appData, "aviso-licencia.txt");
+            return Path.Combine(appData, ArchivoUltimoAviso);
         }
 
-        private static void CargarEstadoGuardado(ILoggerService logger)
+        private static UltimoAviso LeerUltimoAviso(ILoggerService logger)
         {
-            if (_estadoCargado) return;
-            _estadoCargado = true;
             try
             {
-                var ruta = RutaEstado();
-                if (!File.Exists(ruta)) return;
+                var ruta = RutaUltimoAviso();
+                if (!File.Exists(ruta)) return UltimoAviso.Ninguno;
+
                 var partes = File.ReadAllText(ruta).Trim().Split('|');
-                if (partes.Length == 2 &&
-                    DateTime.TryParseExact(partes[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fecha))
+                if (partes.Length == 2
+                    && DateTime.TryParseExact(partes[0], FormatoFecha, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fecha)
+                    && Enum.TryParse(partes[1], true, out EstadoLicencia estado))
                 {
-                    _ultimoAvisoFecha = fecha.Date;
-                    _ultimoAvisoEstado = partes[1];
+                    return new UltimoAviso(fecha.Date, estado);
                 }
             }
             catch (Exception ex)
             {
-                logger?.LogWarning("AvisoLicencia: no se pudo leer App_Data\\aviso-licencia.txt", new { Error = ex.Message });
+                logger?.LogWarning("AvisoLicencia: no se pudo leer " + ArchivoUltimoAviso, new { Error = ex.Message });
             }
+            return UltimoAviso.Ninguno;
         }
 
-        private static void GuardarEstado(ILoggerService logger)
+        private static void GuardarUltimoAviso(ILoggerService logger)
         {
             try
             {
-                var ruta = RutaEstado();
+                var ruta = RutaUltimoAviso();
                 Directory.CreateDirectory(Path.GetDirectoryName(ruta));
-                File.WriteAllText(ruta, _ultimoAvisoFecha.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "|" + _ultimoAvisoEstado);
+                File.WriteAllText(ruta, _ultimoAviso.Fecha.ToString(FormatoFecha, CultureInfo.InvariantCulture) + "|" + _ultimoAviso.Estado);
             }
             catch (Exception ex)
             {
-                // Sin archivo igual funciona: el control queda en memoria hasta el próximo reinicio del sitio.
-                logger?.LogWarning("AvisoLicencia: no se pudo guardar App_Data\\aviso-licencia.txt", new { Error = ex.Message });
+                logger?.LogWarning("AvisoLicencia: no se pudo guardar " + ArchivoUltimoAviso, new { Error = ex.Message });
             }
         }
 
-        private class ConfiguracionSmtp
+        private sealed class UltimoAviso
         {
-            public string Host { get; private set; }
-            public int Port { get; private set; }
-            public bool EnableSsl { get; private set; }
-            public string User { get; private set; }
-            public string Password { get; private set; }
-            public string From { get; private set; }
-            public string Empresa { get; private set; }
+            public static readonly UltimoAviso Ninguno = new UltimoAviso(DateTime.MinValue, EstadoLicencia.Ok);
 
-            /// <summary>Devuelve null si no hay Smtp.Host o no hay remitente.</summary>
-            public static ConfiguracionSmtp Leer()
+            public UltimoAviso(DateTime fecha, EstadoLicencia estado)
             {
-                var s = ConfigurationManager.AppSettings;
-                var host = (s["Smtp.Host"] ?? "").Trim();
-                if (host.Length == 0) return null;
+                Fecha = fecha;
+                Estado = estado;
+            }
 
-                var user = (s["Smtp.User"] ?? "").Trim();
-                var from = (s["Smtp.From"] ?? "").Trim();
-                if (from.Length == 0) from = user;
-                if (from.Length == 0) return null;
+            public DateTime Fecha { get; }
+            public EstadoLicencia Estado { get; }
 
-                int port;
-                if (!int.TryParse(s["Smtp.Port"], out port) || port <= 0) port = 587;
-
-                bool ssl;
-                if (!bool.TryParse(s["Smtp.EnableSsl"], out ssl)) ssl = true;
-
-                return new ConfiguracionSmtp
-                {
-                    Host = host,
-                    Port = port,
-                    EnableSsl = ssl,
-                    User = user,
-                    Password = s["Smtp.Password"] ?? "",
-                    From = from,
-                    Empresa = s["Licencia.Empresa"]
-                };
+            public bool Cubre(DateTime fecha, EstadoLicencia estado)
+            {
+                if (Fecha != fecha) return false;
+                return Estado == EstadoLicencia.Excedido || Estado == estado;
             }
         }
     }

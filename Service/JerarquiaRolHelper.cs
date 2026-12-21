@@ -1,27 +1,32 @@
-using System;
+using System.Linq;
 
 namespace smartlunch_api.Services
 {
-    /// <summary>
-    /// Mapeo de jerarquía (sl_jerarquia.id) a nombre de rol para el JWT.
-    /// Coincide con la tabla: 1=Admin, 2=Cocina, 3=Comensal, 4=Gerencia.
-    /// </summary>
     public static class JerarquiaRolHelper
     {
-        /// <summary>
-        /// Devuelve el nombre del rol para [Authorize(Roles = "...")] según el id de jerarquía.
-        /// </summary>
+        public const int JerarquiaAdmin = 1;
+        public const int JerarquiaCocina = 2;
+        public const int JerarquiaComensal = 3;
+        public const int JerarquiaGerencia = 4;
+
+        public static readonly int[] JerarquiasQueGestionanUsuarios = { JerarquiaAdmin, JerarquiaGerencia };
+
         public static string RolDesdeJerarquia(int? jerarquia_id)
         {
             if (!jerarquia_id.HasValue) return "User";
             switch (jerarquia_id.Value)
             {
-                case 1: return "Admin";
-                case 2: return "Cocina";
-                case 3: return "Comensal";
-                case 4: return "Gerencia";
+                case JerarquiaAdmin: return "Admin";
+                case JerarquiaCocina: return "Cocina";
+                case JerarquiaComensal: return "Comensal";
+                case JerarquiaGerencia: return "Gerencia";
                 default: return "User";
             }
+        }
+
+        public static bool GestionaUsuarios(int? jerarquia_id)
+        {
+            return jerarquia_id.HasValue && JerarquiasQueGestionanUsuarios.Contains(jerarquia_id.Value);
         }
     }
 }
