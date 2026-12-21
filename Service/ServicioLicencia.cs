@@ -155,6 +155,39 @@ namespace smartlunch_api.Services
             };
         }
 
+        public const string EstadoOk = "OK";
+        public const string EstadoTope = "TOPE";
+        public const string EstadoExcedido = "EXCEDIDO";
+        public const string EstadoInvalida = "INVALIDA";
+
+        public const string MensajeTope =
+            "La licencia llegó a su tope de usuarios. Si se da de alta o se activa un usuario más, se superará la cantidad adquirida; para ampliarla, por favor contáctese con el proveedor de su sistema";
+
+        /// <summary>OK | TOPE (activos == licenciados) | EXCEDIDO (activos &gt; licenciados) | INVALIDA.</summary>
+        public static string ObtenerEstado(ResultadoLicencia licencia)
+        {
+            if (licencia == null) return EstadoInvalida;
+            if (!licencia.Ok && licencia.Codigo != CodigoUsuariosExcedidos) return EstadoInvalida;
+            if (licencia.UsuariosActivos > licencia.UsuariosLicenciados) return EstadoExcedido;
+            if (licencia.UsuariosLicenciados > 0 && licencia.UsuariosActivos == licencia.UsuariosLicenciados) return EstadoTope;
+            return EstadoOk;
+        }
+
+        /// <summary>Texto del Warning para Admin y Gerencia según el estado (vacío si está OK).</summary>
+        public static string MensajeParaEstado(string estado, ResultadoLicencia licencia)
+        {
+            var cantidades = licencia != null
+                ? $" Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos."
+                : "";
+            switch (estado)
+            {
+                case EstadoExcedido: return MensajeUsuariosExcedidos + "." + cantidades;
+                case EstadoTope: return MensajeTope + "." + cantidades;
+                case EstadoInvalida: return MensajeLicenciaInvalida + ".";
+                default: return "";
+            }
+        }
+
         // ===================== HELPERS =====================
 
         private static ResultadoLicencia Error(string codigo, string mensaje)

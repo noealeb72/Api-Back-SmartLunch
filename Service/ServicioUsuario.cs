@@ -955,6 +955,9 @@ namespace smartlunch_api.Services
                                 TieneCredenciales = tieneCredenciales
                             });
 
+                            // Si con este usuario la licencia llegó a su tope, avisa por mail a Admin y Gerencia (no lanza excepción).
+                            ServicioAvisoLicencia.VerificarDespuesDeAlta(ctx, "CrearUsuario", _logger);
+
                             return resultado;
                         }
                         catch
@@ -1333,6 +1336,9 @@ namespace smartlunch_api.Services
                                 Legajo = entity.legajo,
                                 Nombre = $"{entity.nombre} {entity.apellido}"
                             });
+
+                            // Si al activarlo la licencia llegó a su tope, avisa por mail a Admin y Gerencia (no lanza excepción).
+                            ServicioAvisoLicencia.VerificarDespuesDeAlta(ctx, "ActivarUsuario", _logger);
                         }
                         catch
                         {
