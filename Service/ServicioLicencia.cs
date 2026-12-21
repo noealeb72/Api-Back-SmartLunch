@@ -13,30 +13,36 @@ using smartlunch_api.Models;
 
 namespace smartlunch_api.Services
 {
-    /// <summary>
-    /// Resultado de la validación de licencia en el login.
-    /// </summary>
+    public enum EstadoLicencia
+    {
+        Ok,
+        Tope,
+        Excedido,
+        Invalida
+    }
+
     public class ResultadoLicencia
     {
         public bool Ok { get; set; }
-
-        /// <summary>LICENCIA_NO_ENCONTRADA | LICENCIA_INVALIDA | MAC_NO_COINCIDE | USUARIOS_EXCEDIDOS</summary>
         public string Codigo { get; set; }
-
         public string Mensaje { get; set; }
         public int UsuariosLicenciados { get; set; }
         public int UsuariosActivos { get; set; }
+
+        public EstadoLicencia Estado
+        {
+            get
+            {
+                if (!Ok && Codigo != ServicioLicencia.CodigoUsuariosExcedidos) return EstadoLicencia.Invalida;
+                if (UsuariosActivos > UsuariosLicenciados) return EstadoLicencia.Excedido;
+                if (UsuariosLicenciados > 0 && UsuariosActivos == UsuariosLicenciados) return EstadoLicencia.Tope;
+                return EstadoLicencia.Ok;
+            }
+        }
+
+        public string Detalle => $"Usuarios activos: {UsuariosActivos} de {UsuariosLicenciados} adquiridos.";
     }
 
-    /// <summary>
-    /// Valida la licencia generada por Instalador-Licencias.exe (punto 1):
-    ///  - %ProgramData%\Licencias\mac.txt     : MAC del servidor en texto (ej. "00:09:0F:AA:00:01").
-    ///  - %ProgramData%\Licencias\license.dat : AES-256-GCM, clave = SHA-256(texto de mac.txt),
-    ///                                          formato = nonce(12) + ciphertext + tag(16),
-    ///                                          contenido = {"users": N}.
-    /// En el login se valida que la MAC guardada pertenezca a una placa de red del servidor
-    /// y que los usuarios activos no superen N.
-    /// </summary>
     public static class ServicioLicencia
     {
         public const string MensajeUsuariosExcedidos =
@@ -45,16 +51,13 @@ namespace smartlunch_api.Services
         public const string MensajeLicenciaInvalida =
             "La licencia del sistema no es válida para este servidor, por favor contáctese con el proveedor de su sistema";
 
+        public const string MensajeTope =
+            "La licencia llegó a su tope de usuarios. Si se da de alta o se activa un usuario más, se superará la cantidad adquirida; para ampliarla, por favor contáctese con el proveedor de su sistema";
+
         public const string CodigoNoEncontrada = "LICENCIA_NO_ENCONTRADA";
         public const string CodigoInvalida = "LICENCIA_INVALIDA";
         public const string CodigoMacNoCoincide = "MAC_NO_COINCIDE";
         public const string CodigoUsuariosExcedidos = "USUARIOS_EXCEDIDOS";
-
-        // Las MACs del servidor se cachean: la consulta WMI cuesta y se ejecutaría en cada login y refresh.
-        private static readonly TimeSpan DuracionCacheMacs = TimeSpan.FromMinutes(5);
-        private static readonly object LockMacs = new object();
-        private static HashSet<string> _macsCache;
-        private static DateTime _macsCacheHastaUtc;
 
         private const string CarpetaLicencia = "Licencias";
         private const string ArchivoMac = "mac.txt";
@@ -62,12 +65,13 @@ namespace smartlunch_api.Services
         private const int NonceSize = 12;
         private const int TagSize = 16;
 
-        /// <summary>
-        /// Valida MAC + cantidad de usuarios activos. Usa el DataContext recibido para contar usuarios.
-        /// </summary>
+        private static readonly TimeSpan DuracionCacheMacs = TimeSpan.FromMinutes(5);
+        private static readonly object LockMacs = new object();
+        private static HashSet<string> _macsCache;
+        private static DateTime _macsCacheHastaUtc;
+
         public static ResultadoLicencia Validar(DataContext ctx, ILoggerService logger = null)
         {
-            // 1) Ubicar archivos (mismo criterio que el instalador: %ProgramData%, si no %APPDATA%)
             var dir = ObtenerDirectorioLicencia();
             if (dir == null)
             {
@@ -75,7 +79,6 @@ namespace smartlunch_api.Services
                 return Error(CodigoNoEncontrada, MensajeLicenciaInvalida);
             }
 
-            // 2) MAC guardada
             string macGuardada;
             byte[] licenciaCifrada;
             try
@@ -89,7 +92,6 @@ namespace smartlunch_api.Services
                 return Error(CodigoNoEncontrada, MensajeLicenciaInvalida);
             }
 
-            // 3) La MAC guardada debe pertenecer a una placa de red de este servidor
             var macNormalizada = NormalizarMac(macGuardada);
             var macsServidor = ObtenerMacsServidorCacheadas();
             if (string.IsNullOrEmpty(macNormalizada) || !macsServidor.Contains(macNormalizada))
@@ -102,7 +104,6 @@ namespace smartlunch_api.Services
                 return Error(CodigoMacNoCoincide, MensajeLicenciaInvalida);
             }
 
-            // 4) Descifrar license.dat con SHA-256(MAC) y obtener cantidad de usuarios
             int usuariosLicenciados;
             try
             {
@@ -119,76 +120,48 @@ namespace smartlunch_api.Services
                 return Error(CodigoInvalida, MensajeLicenciaInvalida);
             }
 
-            // 5) Usuarios activos (mismo criterio que el listado "solo activos": login activo y no borrado, usuario no borrado).
-            //    No cuenta el login técnico de la integración SmartTime (username "smarTime"); los usuarios
-            //    sincronizados desde SmartTime sí cuentan.
-            var usuarioIntegracion = DatabaseSeeder.SmartTimeUsername;
-            var usuariosActivos =
-                (from l in ctx.sl_login
-                 join u in ctx.sl_usuario on l.usuario_id equals u.id
-                 where l.activo && !l.deletemark && !u.deletemark
-                       && l.username != usuarioIntegracion
-                 select l.id).Count();
+            var usuariosActivos = ContarUsuariosActivos(ctx);
+            var excedido = usuariosActivos > usuariosLicenciados;
 
-            if (usuariosActivos > usuariosLicenciados)
+            if (excedido)
             {
                 logger?.LogWarning("Licencia: usuarios activos superan los licenciados", new
                 {
                     UsuariosActivos = usuariosActivos,
                     UsuariosLicenciados = usuariosLicenciados
                 });
-                return new ResultadoLicencia
-                {
-                    Ok = false,
-                    Codigo = CodigoUsuariosExcedidos,
-                    Mensaje = MensajeUsuariosExcedidos,
-                    UsuariosLicenciados = usuariosLicenciados,
-                    UsuariosActivos = usuariosActivos
-                };
             }
 
             return new ResultadoLicencia
             {
-                Ok = true,
+                Ok = !excedido,
+                Codigo = excedido ? CodigoUsuariosExcedidos : null,
+                Mensaje = excedido ? MensajeUsuariosExcedidos : null,
                 UsuariosLicenciados = usuariosLicenciados,
                 UsuariosActivos = usuariosActivos
             };
         }
 
-        public const string EstadoOk = "OK";
-        public const string EstadoTope = "TOPE";
-        public const string EstadoExcedido = "EXCEDIDO";
-        public const string EstadoInvalida = "INVALIDA";
-
-        public const string MensajeTope =
-            "La licencia llegó a su tope de usuarios. Si se da de alta o se activa un usuario más, se superará la cantidad adquirida; para ampliarla, por favor contáctese con el proveedor de su sistema";
-
-        /// <summary>OK | TOPE (activos == licenciados) | EXCEDIDO (activos &gt; licenciados) | INVALIDA.</summary>
-        public static string ObtenerEstado(ResultadoLicencia licencia)
+        public static string MensajePara(ResultadoLicencia licencia)
         {
-            if (licencia == null) return EstadoInvalida;
-            if (!licencia.Ok && licencia.Codigo != CodigoUsuariosExcedidos) return EstadoInvalida;
-            if (licencia.UsuariosActivos > licencia.UsuariosLicenciados) return EstadoExcedido;
-            if (licencia.UsuariosLicenciados > 0 && licencia.UsuariosActivos == licencia.UsuariosLicenciados) return EstadoTope;
-            return EstadoOk;
-        }
-
-        /// <summary>Texto del Warning para Admin y Gerencia según el estado (vacío si está OK).</summary>
-        public static string MensajeParaEstado(string estado, ResultadoLicencia licencia)
-        {
-            var cantidades = licencia != null
-                ? $" Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos."
-                : "";
-            switch (estado)
+            switch (licencia.Estado)
             {
-                case EstadoExcedido: return MensajeUsuariosExcedidos + "." + cantidades;
-                case EstadoTope: return MensajeTope + "." + cantidades;
-                case EstadoInvalida: return MensajeLicenciaInvalida + ".";
+                case EstadoLicencia.Excedido: return $"{MensajeUsuariosExcedidos}. {licencia.Detalle}";
+                case EstadoLicencia.Tope: return $"{MensajeTope}. {licencia.Detalle}";
+                case EstadoLicencia.Invalida: return MensajeLicenciaInvalida + ".";
                 default: return "";
             }
         }
 
-        // ===================== HELPERS =====================
+        private static int ContarUsuariosActivos(DataContext ctx)
+        {
+            var usuarioIntegracion = DatabaseSeeder.SmartTimeUsername;
+            return (from l in ctx.sl_login
+                    join u in ctx.sl_usuario on l.usuario_id equals u.id
+                    where l.activo && !l.deletemark && !u.deletemark
+                          && l.username != usuarioIntegracion
+                    select l.id).Count();
+        }
 
         private static ResultadoLicencia Error(string codigo, string mensaje)
         {
@@ -199,7 +172,7 @@ namespace smartlunch_api.Services
         {
             var bases = new[]
             {
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), // %ProgramData%
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 Environment.GetEnvironmentVariable("ProgramData"),
                 Environment.GetEnvironmentVariable("APPDATA")
             };
@@ -213,7 +186,6 @@ namespace smartlunch_api.Services
             return null;
         }
 
-        /// <summary>"00:09:0f:aa:00:01" / "00-09-0F-AA-00-01" / "00090FAA0001" → "00090FAA0001"</summary>
         private static string NormalizarMac(string mac)
         {
             if (string.IsNullOrWhiteSpace(mac)) return null;
@@ -221,10 +193,6 @@ namespace smartlunch_api.Services
             return hex.Length == 12 ? hex : null;
         }
 
-        /// <summary>
-        /// MACs del servidor con caché de 5 minutos. Si no se obtuvo ninguna, no se cachea (se reintenta en el próximo login).
-        /// Se devuelve siempre una copia para que nadie modifique el conjunto compartido.
-        /// </summary>
         private static HashSet<string> ObtenerMacsServidorCacheadas()
         {
             lock (LockMacs)
@@ -240,10 +208,6 @@ namespace smartlunch_api.Services
             }
         }
 
-        /// <summary>
-        /// MACs de todas las placas del servidor. NetworkInterface no lista adaptadores deshabilitados,
-        /// por eso se complementa con MSFT_NetAdapter (equivalente a Get-NetAdapter).
-        /// </summary>
         private static HashSet<string> ObtenerMacsServidor()
         {
             var macs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -256,28 +220,36 @@ namespace smartlunch_api.Services
                     if (mac != null) macs.Add(mac);
                 }
             }
-            catch { /* se intenta con WMI */ }
+            catch (NetworkInformationException)
+            {
+            }
 
             try
             {
                 var scope = new ManagementScope(@"\\.\root\StandardCimv2");
-                using (var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT PermanentAddress, NetworkAddresses FROM MSFT_NetAdapter")))
+                var query = new ObjectQuery("SELECT PermanentAddress, NetworkAddresses FROM MSFT_NetAdapter");
+                using (var searcher = new ManagementObjectSearcher(scope, query))
                 {
                     foreach (ManagementObject mo in searcher.Get())
                     {
-                        var perm = NormalizarMac(mo["PermanentAddress"] as string);
-                        if (perm != null) macs.Add(perm);
+                        var permanente = NormalizarMac(mo["PermanentAddress"] as string);
+                        if (permanente != null) macs.Add(permanente);
 
-                        if (mo["NetworkAddresses"] is string[] addrs)
-                            foreach (var a in addrs)
-                            {
-                                var m = NormalizarMac(a);
-                                if (m != null) macs.Add(m);
-                            }
+                        if (!(mo["NetworkAddresses"] is string[] direcciones)) continue;
+                        foreach (var m in direcciones.Select(NormalizarMac).Where(m => m != null))
+                            macs.Add(m);
                     }
                 }
             }
-            catch { /* WMI no disponible: se usa solo lo obtenido por NetworkInterface */ }
+            catch (ManagementException)
+            {
+            }
+            catch (COMException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
 
             return macs;
         }
@@ -289,9 +261,6 @@ namespace smartlunch_api.Services
         }
     }
 
-    /// <summary>
-    /// AES-GCM vía Windows CNG (bcrypt.dll). .NET Framework 4.8 no trae System.Security.Cryptography.AesGcm.
-    /// </summary>
     internal static class AesGcmCng
     {
         [DllImport("bcrypt.dll", CharSet = CharSet.Unicode)]
@@ -330,7 +299,6 @@ namespace smartlunch_api.Services
             public int dwFlags;
         }
 
-        /// <summary>Descifra nonce + ciphertext + tag. Lanza CryptographicException si la clave o el tag no coinciden.</summary>
         public static string Decrypt(byte[] key, byte[] data, int nonceSize, int tagSize)
         {
             if (data == null || data.Length < nonceSize + tagSize)

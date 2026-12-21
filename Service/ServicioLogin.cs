@@ -17,13 +17,9 @@ using System.Configuration;
 
 namespace smartlunch_api.Services
 {
-    // ============================================
-    // INTERFACE
-    // ============================================
     public interface IServicioLogin
     {
         LoginAuthResultDto Autenticar(LoginRequestDto dto);
-        /// <summary>Valida el refresh token y devuelve nuevo JWT y nuevo RefreshToken (rotación). Devuelve null si es inválido o expiró.</summary>
         RefreshTokenResponseDto RefreshToken(string refreshToken);
         PagedResultDto<LoginListadoDto> ObtenerLista(int page, int pageSize, string search, bool soloActivos);
         LoginDetalleDto ObtenerPorId(int id);
@@ -34,9 +30,6 @@ namespace smartlunch_api.Services
         void CambiarClave(LoginCambiarClaveDto dto, string adminUser);
     }
 
-    // ============================================
-    // IMPLEMENTACIÓN
-    // ============================================
     public class ServicioLogin : IServicioLogin
     {
         private readonly string _jwtSecret;
@@ -59,11 +52,6 @@ namespace smartlunch_api.Services
             _logger = logger;
         }
 
-        // ===================== MÉTODOS HELPER =====================
-
-        /// <summary>
-        /// Maneja excepciones de validación de Entity Framework y genera mensajes descriptivos
-        /// </summary>
         private Exception HandleValidationException(DbEntityValidationException ex, string operacion)
         {
             var sb = new StringBuilder();
@@ -86,18 +74,15 @@ namespace smartlunch_api.Services
             return new Exception(sb.ToString(), ex);
         }
 
-        // ===================== LISTA PAGINADA =====================
         public PagedResultDto<LoginListadoDto> ObtenerLista(
             int page,
             int pageSize,
             string search,
             bool soloActivos)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (page < 1) page = 1;
             if (pageSize <= 0 || pageSize > 100) pageSize = 10;
 
-            // Validar longitud de búsqueda
             if (!string.IsNullOrWhiteSpace(search) && search.Length > 200)
                 throw new Exception("El texto de búsqueda no puede exceder 200 caracteres.");
 
@@ -107,7 +92,6 @@ namespace smartlunch_api.Services
                 {
                     ctx.Configuration.LazyLoadingEnabled = false;
 
-                    // ===================== LOGGING: Inicio de búsqueda =====================
                     _logger?.LogInformation("ObtenerLista: Iniciando búsqueda de logins", new
                     {
                         Page = page,
@@ -153,7 +137,6 @@ namespace smartlunch_api.Services
                         .Take(pageSize)
                         .ToList();
 
-                    // ===================== LOGGING: Búsqueda exitosa =====================
                     _logger?.LogInformation("ObtenerLista: Búsqueda completada exitosamente", new
                     {
                         TotalItems = totalItems,
@@ -184,10 +167,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== DETALLE =====================
         public LoginDetalleDto ObtenerPorId(int id)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del login debe ser mayor a 0.");
 
@@ -212,7 +193,6 @@ namespace smartlunch_api.Services
                         throw new Exception("Login no encontrado.");
                     }
 
-                    // ===================== CONSTRUIR DTO DIRECTAMENTE (evitar query adicional) =====================
                     var resultado = new LoginDetalleDto
                     {
                         Id = entity.Login.id,
@@ -244,11 +224,9 @@ namespace smartlunch_api.Services
                 throw;
             }
         }
-     
-        // ===================== CREAR LOGIN =====================
+
         public LoginDetalleDto CrearLogin(LoginCreateDto dto, string adminUser)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null)
                 throw new Exception("Datos inválidos.");
 
@@ -264,11 +242,9 @@ namespace smartlunch_api.Services
             if (string.IsNullOrWhiteSpace(adminUser))
                 throw new Exception("El nombre de usuario administrador es obligatorio.");
 
-            // Validar longitud mínima de password (aunque el DTO lo valida, validamos aquí también)
             if (dto.Password.Length < 6)
                 throw new Exception("La contraseña debe tener al menos 6 caracteres.");
 
-            // Validar longitud de username
             if (dto.Username.Length > 50)
                 throw new Exception("El username no puede exceder 50 caracteres.");
 
@@ -280,7 +256,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de creación =====================
                             _logger?.LogInformation("CrearLogin: Iniciando creación de login", new
                             {
                                 UsuarioId = dto.UsuarioId,
@@ -288,7 +263,6 @@ namespace smartlunch_api.Services
                                 AdminUser = adminUser
                             });
 
-                            // Validar que exista el usuario y esté activo
                             var usuario = ctx.sl_usuario.FirstOrDefault(u => u.id == dto.UsuarioId && !u.deletemark);
                             if (usuario == null)
                             {
@@ -296,7 +270,6 @@ namespace smartlunch_api.Services
                                 throw new Exception("Usuario no encontrado.");
                             }
 
-                            // Username único (dentro de transacción para evitar race conditions)
                             var existeUsername = ctx.sl_login.Any(l =>
                                 l.username == dto.Username.Trim() && !l.deletemark);
                             if (existeUsername)
@@ -305,7 +278,6 @@ namespace smartlunch_api.Services
                                 throw new Exception("Ya existe ese username.");
                             }
 
-                            // Solo un login por usuario (dentro de transacción)
                             var existeLoginUsuario = ctx.sl_login.Any(l =>
                                 l.usuario_id == dto.UsuarioId && !l.deletemark);
                             if (existeLoginUsuario)
@@ -316,7 +288,6 @@ namespace smartlunch_api.Services
 
                             CrearHashPassword(dto.Password, out var salt, out var hash);
 
-                            // Truncar campos según StringLength del modelo
                             var usernameTruncado = dto.Username.Trim();
                             if (usernameTruncado.Length > 50)
                                 usernameTruncado = usernameTruncado.Substring(0, 50);
@@ -340,7 +311,7 @@ namespace smartlunch_api.Services
                             };
 
                             ctx.sl_login.Add(entity);
-                            
+
                             try
                             {
                                 ctx.SaveChanges();
@@ -363,7 +334,6 @@ namespace smartlunch_api.Services
 
                             transaction.Commit();
 
-                            // ===================== CONSTRUIR DTO DIRECTAMENTE (evitar query adicional) =====================
                             var resultado = new LoginDetalleDto
                             {
                                 Id = entity.id,
@@ -408,21 +378,17 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== ACTUALIZAR LOGIN =====================
         public void ActualizarLogin(LoginUpdateDto dto, string adminUser)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null || dto.Id <= 0)
                 throw new Exception("Datos inválidos.");
 
             if (string.IsNullOrWhiteSpace(adminUser))
                 throw new Exception("El nombre de usuario administrador es obligatorio.");
 
-            // Validar longitud de password si se proporciona
             if (!string.IsNullOrWhiteSpace(dto.NuevoPassword) && dto.NuevoPassword.Length < 6)
                 throw new Exception("La contraseña debe tener al menos 6 caracteres.");
 
-            // Validar longitud de username si se proporciona
             if (!string.IsNullOrWhiteSpace(dto.Username) && dto.Username.Length > 50)
                 throw new Exception("El username no puede exceder 50 caracteres.");
 
@@ -434,7 +400,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de actualización =====================
                             _logger?.LogInformation("ActualizarLogin: Iniciando actualización de login", new
                             {
                                 LoginId = dto.Id,
@@ -453,7 +418,6 @@ namespace smartlunch_api.Services
 
                             if (!string.IsNullOrWhiteSpace(dto.Username))
                             {
-                                // Username único (dentro de transacción para evitar race conditions)
                                 var existeUsername = ctx.sl_login.Any(l =>
                                     l.id != dto.Id &&
                                     l.username == dto.Username.Trim() &&
@@ -469,7 +433,6 @@ namespace smartlunch_api.Services
                                     throw new Exception("Ya existe otro login con ese username.");
                                 }
 
-                                // Truncar username según StringLength del modelo
                                 var usernameTruncado = dto.Username.Trim();
                                 if (usernameTruncado.Length > 50)
                                     usernameTruncado = usernameTruncado.Substring(0, 50);
@@ -487,7 +450,6 @@ namespace smartlunch_api.Services
                             }
 
                             entity.updatedate = DateTime.Now;
-                            // Truncar updateuser según StringLength del modelo
                             var updateuserTruncado = adminUser.Trim();
                             if (updateuserTruncado.Length > 50)
                                 updateuserTruncado = updateuserTruncado.Substring(0, 50);
@@ -540,10 +502,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== BAJA LÓGICA =====================
         public void EliminarLogin(int id, string adminUser)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del login debe ser mayor a 0.");
 
@@ -558,7 +518,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de eliminación =====================
                             _logger?.LogInformation("EliminarLogin: Iniciando eliminación lógica de login", new
                             {
                                 LoginId = id,
@@ -629,10 +588,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== ACTIVAR =====================
         public void ActivarLogin(int id, string adminUser)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del login debe ser mayor a 0.");
 
@@ -647,7 +604,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de activación =====================
                             _logger?.LogInformation("ActivarLogin: Iniciando activación de login", new
                             {
                                 LoginId = id,
@@ -712,10 +668,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== AUTENTICAR =====================
         public LoginAuthResultDto Autenticar(LoginRequestDto dto)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null ||
                 string.IsNullOrWhiteSpace(dto.Username) ||
                 string.IsNullOrWhiteSpace(dto.Password))
@@ -733,7 +687,6 @@ namespace smartlunch_api.Services
                 };
             }
 
-            // Validar longitud de username y password
             if (dto.Username.Length > 50)
             {
                 _logger?.LogWarning("Autenticar: Username excede longitud máxima", new { UsernameLength = dto.Username.Length });
@@ -750,7 +703,6 @@ namespace smartlunch_api.Services
                 {
                     ctx.Configuration.LazyLoadingEnabled = false;
 
-                    // ===================== LOGGING: Inicio de autenticación (sin username por seguridad) =====================
                     _logger?.LogInformation("Autenticar: Iniciando autenticación", new
                     {
                         HasUsername = !string.IsNullOrWhiteSpace(dto.Username)
@@ -780,7 +732,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // Validar que el login esté activo
                     if (!data.Login.activo)
                     {
                         _logger?.LogWarning("Autenticar: Login inactivo", new
@@ -788,7 +739,6 @@ namespace smartlunch_api.Services
                             LoginId = data.Login.id,
                             Username = data.Login.username
                         });
-                        // Mismo mensaje que clave incorrecta, para no revelar qué usernames existen
                         return new LoginAuthResultDto
                         {
                             Ok = false,
@@ -796,7 +746,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // Validar que el usuario esté activo
                     if (data.Usuario.deletemark)
                     {
                         _logger?.LogWarning("Autenticar: Usuario inactivo", new
@@ -811,7 +760,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // Validar que el login tenga salt y hash (no debe ser null ni vacío)
                     if (data.Login.password_salt == null || data.Login.password_salt.Length != 16 ||
                         data.Login.password_hash == null || data.Login.password_hash.Length != 32)
                     {
@@ -827,7 +775,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // Verifico contraseña
                     if (!VerificarPassword(dto.Password, data.Login.password_salt, data.Login.password_hash, data.Login.password_iteraciones))
                     {
                         _logger?.LogWarning("Autenticar: Contraseña incorrecta", new
@@ -842,8 +789,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // ===================== CONTROL DE LICENCIA =====================
-                    // MAC del servidor = MAC licenciada (Instalador-Licencias) y usuarios activos <= usuarios adquiridos
                     if (!PermitidoPorLicencia(ctx, data.Login, data.Usuario.jerarquia_id, "Autenticar",
                             out var licencia, out var advertenciaLicencia))
                     {
@@ -855,7 +800,6 @@ namespace smartlunch_api.Services
                         };
                     }
 
-                    // JWT debe estar configurado
                     if (string.IsNullOrWhiteSpace(_jwtSecret))
                     {
                         _logger?.LogError("Autenticar: JwtSecret no configurado en appSettings");
@@ -868,7 +812,6 @@ namespace smartlunch_api.Services
 
                     var token = GenerateJwtToken(data.Login.usuario_id, data.Usuario.jerarquia_id);
 
-                    // Refresh token: único, guardado en BD con expiración larga (días)
                     var refreshTokenValue = Guid.NewGuid().ToString("N");
                     var refreshEntity = new sl_refresh_token
                     {
@@ -880,7 +823,6 @@ namespace smartlunch_api.Services
                     };
                     ctx.sl_refresh_token.Add(refreshEntity);
 
-                    // Actualizo último login
                     data.Login.last_login = DateTime.Now;
 
                     try
@@ -899,7 +841,6 @@ namespace smartlunch_api.Services
                         Username = data.Login.username
                     });
 
-                    // Solo exigir cambio de clave cuando smarTime está activo (usuarios creados desde SmartTime)
                     var smarTimeActivo = "true".Equals(
                         (ConfigurationManager.AppSettings["smarTime"] ?? "").Trim(),
                         StringComparison.OrdinalIgnoreCase);
@@ -924,7 +865,6 @@ namespace smartlunch_api.Services
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "Autenticar: Error durante autenticación. {Message}", ex.Message);
-                // No exponer detalles del error por seguridad
                 return new LoginAuthResultDto
                 {
                     Ok = false,
@@ -933,9 +873,6 @@ namespace smartlunch_api.Services
             }
         }
 
-        /// <summary>
-        /// Valida el refresh token, revoca el anterior, genera nuevo JWT y nuevo refresh token (rotación). Devuelve null si inválido o expirado.
-        /// </summary>
         public RefreshTokenResponseDto RefreshToken(string refreshToken)
         {
             if (string.IsNullOrWhiteSpace(refreshToken))
@@ -983,8 +920,6 @@ namespace smartlunch_api.Services
                     return null;
                 }
 
-                // La renovación equivale a un nuevo ingreso: misma regla de licencia que el login, para que una sesión
-                // abierta (refresh token de varios días) no siga funcionando con la licencia excedida o inválida.
                 if (!PermitidoPorLicencia(ctx, login, usuario.jerarquia_id, "RefreshToken", out _, out _))
                 {
                     return null;
@@ -992,7 +927,6 @@ namespace smartlunch_api.Services
 
                 _logger?.LogInformation("[RefreshToken Servicio] Paso 7: Usuario válido. UsuarioId={UsuarioId}. Rotación: revocando token anterior y creando uno nuevo.", usuario.id);
 
-                // Rotación: revocar el refresh token usado y crear uno nuevo
                 rt.revoked = true;
                 var newRefreshValue = Guid.NewGuid().ToString("N");
                 var newRefresh = new sl_refresh_token
@@ -1027,41 +961,29 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ===================== Helper de licencia =====================
-
-        /// <summary>
-        /// Aplica la licencia a un login con credenciales ya validadas. Devuelve false si debe rechazarse.
-        ///  - MAC distinta / licencia inválida o ausente: se rechaza a todos (no se resuelve desde la aplicación).
-        ///  - Usuarios excedidos: NO se bloquea a nadie (PR030 solo pide el cartel de Warning). Todos ingresan y reciben
-        ///    la advertencia para mostrar el cartel; el login técnico de la integración SmartTime ingresa sin advertencia.
-        /// </summary>
         private bool PermitidoPorLicencia(DataContext ctx, sl_login login, int? jerarquiaId, string origen,
             out ResultadoLicencia licencia, out string advertencia)
         {
             advertencia = null;
             licencia = ServicioLicencia.Validar(ctx, _logger);
 
-            // Mail a Admin y Gerencia si los usuarios activos llegaron o superaron la licencia (uno por día como máximo).
             ServicioAvisoLicencia.VerificarYAvisar(ctx, licencia, origen, _logger);
 
             if (licencia.Ok)
                 return true;
 
-            if (licencia.Codigo == ServicioLicencia.CodigoUsuariosExcedidos)
+            if (licencia.Estado == EstadoLicencia.Excedido)
             {
                 if (string.Equals(login.username, DatabaseSeeder.SmartTimeUsername, StringComparison.OrdinalIgnoreCase))
                     return true;
 
-                // No se bloquea a nadie: todos ingresan con el cartel de Warning (texto de la PR030).
-                // Admin y Gerencia (los que crean usuarios) ven además la cantidad y van a Usuarios.
-                var rol = JerarquiaRolHelper.RolDesdeJerarquia(jerarquiaId);
-                advertencia = (rol == "Admin" || rol == "Gerencia")
-                    ? $"{licencia.Mensaje}. Usuarios activos: {licencia.UsuariosActivos} de {licencia.UsuariosLicenciados} adquiridos."
-                    : licencia.Mensaje + ".";
+                advertencia = JerarquiaRolHelper.GestionaUsuarios(jerarquiaId)
+                    ? ServicioLicencia.MensajePara(licencia)
+                    : ServicioLicencia.MensajeUsuariosExcedidos + ".";
                 _logger?.LogWarning(origen + ": ingresa con usuarios excedidos", new
                 {
                     LoginId = login.id,
-                    Rol = rol,
+                    JerarquiaId = jerarquiaId,
                     licencia.UsuariosActivos,
                     licencia.UsuariosLicenciados
                 });
@@ -1077,8 +999,6 @@ namespace smartlunch_api.Services
             });
             return false;
         }
-
-        // ===================== Helpers de password =====================
 
         private string GenerateJwtToken(int usuario_id, int? jerarquia_id = null)
         {
@@ -1108,7 +1028,6 @@ namespace smartlunch_api.Services
             return new JwtSecurityTokenHandler().WriteToken(tokenDescriptor);
         }
 
-        /// <summary>Única fuente de duración del JWT. Lee JwtExpirationHours de appSettings (por defecto 10).</summary>
         private static int GetJwtExpirationHours()
         {
             var value = ConfigurationManager.AppSettings["JwtExpirationHours"];
@@ -1122,7 +1041,6 @@ namespace smartlunch_api.Services
 
         private bool VerificarPassword(string password, byte[] salt, byte[] hash, int? iteraciones)
         {
-            // Validar que salt y hash no sean null
             if (salt == null || hash == null)
             {
                 _logger?.LogWarning("VerificarPassword: Salt o hash son null");
@@ -1142,7 +1060,6 @@ namespace smartlunch_api.Services
 
         public void CambiarClave(LoginCambiarClaveDto dto, string adminUser)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null || dto.Id <= 0)
                 throw new Exception("Datos inválidos.");
 
@@ -1152,7 +1069,6 @@ namespace smartlunch_api.Services
             if (string.IsNullOrWhiteSpace(adminUser))
                 throw new Exception("El nombre de usuario administrador es obligatorio.");
 
-            // Misma regla de fortaleza que exige el frontend (evitable llamando a la API directo)
             PasswordUtils.ValidarFortaleza(dto.NuevaClave);
 
             try
@@ -1163,7 +1079,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de cambio de clave =====================
                             _logger?.LogInformation("CambiarClave: Iniciando cambio de contraseña", new
                             {
                                 LoginId = dto.Id,
@@ -1178,7 +1093,6 @@ namespace smartlunch_api.Services
                                 throw new Exception("Login no encontrado.");
                             }
 
-                            // Si viene clave actual, la verificamos
                             if (!string.IsNullOrWhiteSpace(dto.ClaveActual))
                             {
                                 if (!VerificarPassword(dto.ClaveActual, login.password_salt, login.password_hash, login.password_iteraciones))
@@ -1188,7 +1102,6 @@ namespace smartlunch_api.Services
                                 }
                             }
 
-                            // Validar que la nueva clave sea diferente de la actual (si se proporcionó)
                             if (!string.IsNullOrWhiteSpace(dto.ClaveActual))
                             {
                                 if (dto.ClaveActual == dto.NuevaClave)
@@ -1198,13 +1111,11 @@ namespace smartlunch_api.Services
                                 }
                             }
 
-                            // Generar nuevo hash + salt
                             CrearHashPassword(dto.NuevaClave, out var salt, out var hash);
                             login.password_salt = salt;
                             login.password_hash = hash;
                             login.password_iteraciones = PasswordUtils.IteracionesActuales;
 
-                            // Solo poner must_change_password en 0 si el usuario fue creado por smarTime; si no, solo cambiar la clave
                             var usuario = ctx.sl_usuario.FirstOrDefault(u => u.id == login.usuario_id);
                             if (usuario != null && string.Equals(usuario.createuser, "smarTime", StringComparison.OrdinalIgnoreCase))
                                 login.debe_cambiar_clave = false;
@@ -1260,6 +1171,5 @@ namespace smartlunch_api.Services
                 throw;
             }
         }
-
     }
 }

@@ -21,58 +21,43 @@ using System.Web.Http.Cors;
 
 namespace smartlunch_api.Controllers
 {
-    ////[EnableCors(origins: "*", headers: "*", methods: "*")]
     [RoutePrefix("api/login")]
     public class LoginController : BaseApiController
     {
-        // Servicio de administración de logins (ABM, listado, etc.)
         private readonly IServicioLogin _service;
         private readonly ILoggerService _logger;
 
-        // Constructor con inyección de dependencias
         public LoginController(IServicioLogin service, ILoggerService logger)
         {
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        // Constructor por defecto (para compatibilidad, Unity lo usará)
         public LoginController() : this(new SerilogLoggerService(Serilog.Log.Logger))
         {
         }
 
-        // El servicio recibe el mismo logger: así se registran las excepciones internas de Autenticar (BD, licencia, etc.)
         private LoginController(ILoggerService logger) : this(new ServicioLogin(logger), logger)
         {
         }
 
         #region ================= ADMIN: LISTA / DETALLE / ABM =================
 
-        /// <summary>
-        /// Autentica un usuario mediante username y password
-        /// </summary>
-        /// <param name="model">Credenciales de autenticación (username y password)</param>
-        /// <returns>Token JWT y datos del usuario</returns>
-        /// <response code="200">Autenticación exitosa</response>
-        /// <response code="400">Datos inválidos</response>
-        /// <response code="401">Credenciales inválidas</response>
-        /// <response code="429">Demasiados intentos fallidos</response>
         [HttpPost]
         [AllowAnonymous]
         [Route("Autentificar")]
-        [RateLimit] // Protección contra fuerza bruta
-        [ValidateModel] // Validación automática de ModelState
+        [RateLimit]
+        [ValidateModel]
         public HttpResponseMessage Authenticate([FromBody] LoginRequestDto model)
         {
             var clientIp = GetClientIpAddress();
-            
+
             if (model == null)
             {
                 _logger.LogWarning("Intento de login con modelo nulo desde IP: {ClientIp}", clientIp);
                 return JsonError("Los datos de autenticación son obligatorios.", HttpStatusCode.BadRequest);
             }
 
-            // Rate limit por usuario (además del por IP que aplica el atributo [RateLimit])
             if (RateLimitAttribute.IsUsernameBlocked(model.Username, out var retryAfterUser))
             {
                 _logger.LogWarning("Login bloqueado por intentos fallidos del usuario: {Username} desde IP: {ClientIp}",
@@ -91,13 +76,11 @@ namespace smartlunch_api.Controllers
 
             var result = _service.Autenticar(model);
 
-            // El servicio devuelve Ok=false (no null) ante credenciales inválidas, licencia o error interno
             if (result != null && !result.Ok)
             {
                 _logger.LogWarning("Login rechazado para usuario: {Username} desde IP: {ClientIp}. Motivo: {Mensaje}",
                     model.Username, clientIp, result.Mensaje);
 
-                // Solo las credenciales inválidas cuentan para el rate limit (no la licencia ni errores del servidor)
                 if (string.IsNullOrEmpty(result.CodigoLicencia) &&
                     result.Mensaje == "Usuario o contraseña incorrectos.")
                 {
@@ -112,10 +95,10 @@ namespace smartlunch_api.Controllers
             {
                 RateLimitAttribute.RecordFailedAttempt(clientIp);
                 RateLimitAttribute.RecordFailedAttemptByUsername(model.Username);
-                
+
                 _logger.LogWarning("Login fallido para usuario: {Username} desde IP: {ClientIp}", 
                     model.Username, clientIp);
-                
+
                 return JsonError("Credenciales inválidas.", HttpStatusCode.Unauthorized);
             }
 
@@ -128,12 +111,6 @@ namespace smartlunch_api.Controllers
             return JsonOk(result);
         }
 
-        /// <summary>
-        /// Renueva el JWT usando el RefreshToken recibido en el login. No requiere usuario/contraseña.
-        /// Si el refresh token es inválido o expiró, responde 401.
-        /// </summary>
-        /// <param name="model">Body con RefreshToken (string)</param>
-        /// <returns>200: { Token, RefreshToken }. 401: refresh token inválido o expirado.</returns>
         [HttpPost]
         [AllowAnonymous]
         [Route("Refresh")]
@@ -163,17 +140,6 @@ namespace smartlunch_api.Controllers
             return JsonOk(result);
         }
 
-        /// <summary>
-        /// Obtiene una lista paginada de logins con filtros opcionales
-        /// </summary>
-        /// <param name="page">Número de página (por defecto: 1)</param>
-        /// <param name="pageSize">Tamaño de página (por defecto: 10)</param>
-        /// <param name="search">Texto de búsqueda opcional</param>
-        /// <param name="soloActivos">Filtrar solo logins activos (por defecto: true)</param>
-        /// <returns>Lista paginada de logins</returns>
-        /// <response code="200">Lista obtenida exitosamente</response>
-        /// <response code="401">No autorizado</response>
-        /// <response code="500">Error interno del servidor</response>
         [AuthorizeWith403ForForbidden(Roles = "Admin")]
         [HttpGet]
         [Route("listarUsuarios")]
@@ -197,15 +163,6 @@ namespace smartlunch_api.Controllers
             }
         }
 
-        /// <summary>
-        /// Obtiene el detalle de un login por su ID
-        /// </summary>
-        /// <param name="id">ID del login</param>
-        /// <returns>Detalle del login</returns>
-        /// <response code="200">Login encontrado</response>
-        /// <response code="401">No autorizado</response>
-        /// <response code="404">Login no encontrado</response>
-        /// <response code="500">Error interno del servidor</response>
         [AuthorizeWith403ForForbidden(Roles = "Admin")]
         [HttpGet]
         [Route("{id:int}")]
@@ -228,10 +185,6 @@ namespace smartlunch_api.Controllers
             }
         }
 
-       
-
-
-        // POST: api/login/eliminar  (baja lógica)
         [AuthorizeWith403ForForbidden(Roles = "Admin")]
         [HttpPost]
         [Route("baja")]
@@ -252,7 +205,6 @@ namespace smartlunch_api.Controllers
             }
         }
 
-        // POST: api/login/activar
         [AuthorizeWith403ForForbidden(Roles = "Admin")]
         [HttpPost]
         [Route("activar")]
@@ -277,20 +229,16 @@ namespace smartlunch_api.Controllers
 
         #region ================= AUTH: USUARIO / TÓTEM / TARJETA / LEGAJO =================
 
-      
-
-        // POST: api/login/authenticateTotemTarjeta  (lector de tarjeta / llave de acceso) - oculto en Swagger
         [ApiExplorerSettings(IgnoreApi = true)]
         [HttpPost]
         [AllowAnonymous]
-        [RateLimit] // Protección contra fuerza bruta por IP
+        [RateLimit]
         [Route("AutentificarTotem")]
         public HttpResponseMessage AuthenticateTotemTarjeta([FromBody] string acceso)
         {
             if (string.IsNullOrWhiteSpace(acceso))
                 return JsonError("Sin identificación para el usuario.", HttpStatusCode.BadRequest);
 
-            // Rate limit también por la llave de acceso probada (además del de IP que aplica [RateLimit])
             if (RateLimitAttribute.IsUsernameBlocked(acceso, out var retryAfterAcceso))
             {
                 var respBloqueo = Request.CreateResponse((HttpStatusCode)429, new
@@ -319,13 +267,10 @@ namespace smartlunch_api.Controllers
 
                     RateLimitAttribute.ClearAttemptsByUsername(acceso);
 
-                    // 1) Claims con toda la info del usuario
                     var identity = BuildClaimsIdentity(usuario, "JWT");
 
-                    // 2) Generar token JWT usando JwtSecret del web.config
                     var token = GenerateJwtToken(identity);
 
-                    // 3) Devolver token + datos básicos para el tótem
                     var result = new
                     {
                         token,
@@ -349,28 +294,6 @@ namespace smartlunch_api.Controllers
                 return JsonError("Error al autenticar al usuario.", HttpStatusCode.InternalServerError);
             }
         }
-
-        // POST: api/login/validateTarjeta   (si querés reutilizar LoginTotem para validar algo más)
-        /*[HttpPost]
-        [AllowAnonymous]
-        [Route("validateTarjeta")]
-        public HttpResponseMessage ValidateTarjeta([FromBody] LoginRequestDto model)
-        {
-            if (model == null ||
-                string.IsNullOrWhiteSpace(model.Username) ||
-                string.IsNullOrWhiteSpace(model.Password))
-            {
-                return JsonError("Usuario y contraseña son obligatorios.", HttpStatusCode.BadRequest);
-            }
-
-            var result = _authService.LoginTotem(model.Username, model.Password);
-
-            if (result == null)
-                return JsonError("Credenciales inválidas.", HttpStatusCode.Unauthorized);
-
-            return JsonOk(result);
-        }*/
-
 
         [HttpPut]
         [Route("cambiar-clave")]
@@ -406,7 +329,6 @@ namespace smartlunch_api.Controllers
                 if (string.IsNullOrEmpty(usuarioIdClaim) || !int.TryParse(usuarioIdClaim, out var tokenUsuarioId))
                     return JsonError("Token inválido o sin usuario.", HttpStatusCode.Unauthorized);
 
-                // Solo puede cambiar la clave de su propio usuario (token.usuario_id == usuario_id del body)
                 if (tokenUsuarioId != dto.UsuarioId)
                     return JsonError("No puede cambiar la contraseña de otro usuario.", HttpStatusCode.Forbidden);
 
@@ -452,42 +374,14 @@ namespace smartlunch_api.Controllers
                 jerarquia_id = u.jerarquia_id,
                 pedido = (int)u.pedidos,
                 bonificaciones = (int)u.bonificaciones,
-                //bonificaciones_invitado = u.bonificaciones_invitado,
-                //llave_acceso = u.llave_acceso_num,
             };
         }
 
-        // Arma los claims del usuario para el token JWT del tótem / lector
         private ClaimsIdentity BuildClaimsIdentity(sl_usuario usuario, string authType = "JWT")
         {
             var identity = new ClaimsIdentity(authType);
 
             identity.AddClaim(new Claim("usuario_id", usuario.id.ToString()));
-            //identity.AddClaim(new Claim(ClaimTypes.Name, usuario.nombre + " " + usuario.apellido));
-
-            /*if (usuario.plannutricional_id.HasValue)
-                identity.AddClaim(new Claim("plan_nutricional_id", usuario.plannutricional_id.Value.ToString()));
-
-            if (usuario.planta_id.HasValue)
-                identity.AddClaim(new Claim("planta_id", usuario.planta_id.Value.ToString()));
-
-            if (usuario.centrodecosto_id.HasValue)
-                identity.AddClaim(new Claim("centro_costo_id", usuario.centrodecosto_id.Value.ToString()));
-
-            if (usuario.proyecto_id.HasValue)
-                identity.AddClaim(new Claim("proyecto_id", usuario.proyecto_id.Value.ToString()));
-
-            if (usuario.jerarquia_id.HasValue)
-                identity.AddClaim(new Claim("jerarquia_id", usuario.jerarquia_id.Value.ToString()));
-
-            if (usuario.bonificaciones.HasValue)
-                identity.AddClaim(new Claim("bonificaciones", usuario.bonificaciones.Value.ToString()));
-
-            if (usuario.bonificaciones_invitado.HasValue)
-                identity.AddClaim(new Claim("bonificaciones_invitado", usuario.bonificaciones_invitado.Value.ToString()));
-
-            if (!string.IsNullOrWhiteSpace(usuario.llave_acceso_num))
-                identity.AddClaim(new Claim("llave_acceso_num", usuario.llave_acceso_num));*/
 
             return identity;
         }
@@ -541,9 +435,6 @@ namespace smartlunch_api.Controllers
             return secret;
         }
 
-        /// <summary>
-        /// Única fuente de duración del JWT. Lee JwtExpirationHours de appSettings (por defecto 10).
-        /// </summary>
         private static int GetJwtExpirationHours()
         {
             var value = ConfigurationManager.AppSettings["JwtExpirationHours"];
@@ -569,13 +460,6 @@ namespace smartlunch_api.Controllers
             }
         }
 
-        /// <summary>
-        /// Obtiene la IP del cliente desde la petición HTTP. Prioriza la IP real del socket
-        /// (no falsificable) por sobre los headers X-Forwarded-For / X-Real-IP, que cualquier
-        /// cliente puede mandar con el valor que quiera. Esos headers solo se usan si
-        /// "TrustProxyHeaders" está explícitamente en true en appSettings. Debe coincidir con
-        /// la misma lógica de Filters/RateLimitAttribute.cs.
-        /// </summary>
         private string GetClientIpAddress()
         {
             try
@@ -629,15 +513,6 @@ namespace smartlunch_api.Controllers
                 return "unknown";
             }
         }
-
-        /*[HttpPost]
-        [Route("admin/reset-root-password")]
-        [AllowAnonymous] // o con alguna protección extra
-        public IHttpActionResult ResetRootPassword(int id)
-        {
-            PasswordUtils.ResetearPasswordRoot(id);
-            return Ok(new { message = "Password de root cambiada a 123456789" });
-        }*/
 
         #endregion
     }

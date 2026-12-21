@@ -13,14 +13,10 @@ using smartlunch_api.Models;
 
 namespace smartlunch_api.Services
 {
-    // ============================================
-    // INTERFACE
-    // ============================================
     public interface IServicioUsuario
     {
         PagedResultDto<UsuarioListadoDto> ObtenerLista(int page, int pageSize, string search, int? plantaId, int? centroCostoId, int? proyectoId, int? jerarquiaId, int? planNutricionalId, bool estado);
         UsuarioDetalleDto ObtenerPorId(int id);
-        // Versión async: usada por el polling de Inicio (cada 2s) para no bloquear un hilo de IIS por request.
         Task<UsuarioDetalleDto> ObtenerPorIdAsync(int id);
         UsuarioBaseDto ObtenerLegajo(int id);
         UsuarioBaseDto ObtenerPorLegajo(int legajo);
@@ -32,9 +28,6 @@ namespace smartlunch_api.Services
         List<UsuarioImpresionDto> ObtenerDatosImpresion(UsuarioImpresionRequestDto request);
     }
 
-    // ============================================
-    // IMPLEMENTACIÓN
-    // ============================================
     public class ServicioUsuario : IServicioUsuario
     {
         private readonly IServicioLogin _servicioLogin;
@@ -46,19 +39,11 @@ namespace smartlunch_api.Services
             _logger = logger;
         }
 
-        // ===================== MÉTODOS HELPER =====================
-
-        /// <summary>
-        /// Crea el hash de password usando PBKDF2 con salt aleatorio
-        /// </summary>
         private void CrearHashPassword(string password, out byte[] salt, out byte[] hash)
         {
             PasswordUtils.CreateHash(password, out salt, out hash);
         }
 
-        /// <summary>
-        /// Indica si el nombre de jerarquía corresponde al perfil Administrador.
-        /// </summary>
         private static bool EsJerarquiaAdmin(string nombre)
         {
             var n = nombre?.Trim();
@@ -66,10 +51,6 @@ namespace smartlunch_api.Services
                 || string.Equals(n, "Administrador", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>
-        /// Administrador principal: el usuario dueño del login por defecto ("admin"). Es el único que
-        /// puede tener perfil Admin y no se puede modificar ni dar de baja.
-        /// </summary>
         private static bool EsAdministradorPrincipal(DataContext ctx, int usuarioId)
         {
             return ctx.sl_login.Any(l => l.usuario_id == usuarioId
@@ -77,9 +58,6 @@ namespace smartlunch_api.Services
                                          && l.username == DatabaseSeeder.AdminUsername);
         }
 
-        /// <summary>
-        /// Maneja excepciones de validación de Entity Framework y genera mensajes descriptivos
-        /// </summary>
         private Exception HandleValidationException(DbEntityValidationException ex, string operacion)
         {
             var sb = new StringBuilder();
@@ -102,29 +80,22 @@ namespace smartlunch_api.Services
             return new Exception(sb.ToString(), ex);
         }
 
-        // =========================================================
-        // Helper: Normaliza createuser/updateuser a minúsculas
-        // =========================================================
         private string NormalizarUsuario(string usuario)
         {
             if (string.IsNullOrWhiteSpace(usuario))
                 return usuario;
 
             var usuarioLower = usuario.ToLowerInvariant();
-            // Si es "sistema" o "totem", devolver en minúsculas
             if (usuarioLower == "sistema" || usuarioLower == "totem")
                 return usuarioLower;
 
-            // Si contiene "sistema" o "totem" (en cualquier caso), normalizar
             if (usuarioLower.Contains("sistema"))
                 return "sistema";
             if (usuarioLower.Contains("totem"))
                 return "totem";
 
-            // Para otros valores, devolver tal cual
             return usuario;
         }
-        // ============= Lista paginada + filtros + buscador =============
         public PagedResultDto<UsuarioListadoDto> ObtenerLista(
             int page,
             int pageSize,
@@ -136,15 +107,12 @@ namespace smartlunch_api.Services
             int? planNutricionalId,
             bool estado)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (page < 1) page = 1;
             if (pageSize <= 0 || pageSize > 100) pageSize = 10;
 
-            // Validar longitud de búsqueda
             if (!string.IsNullOrWhiteSpace(search) && search.Length > 200)
                 throw new Exception("El texto de búsqueda no puede exceder 200 caracteres.");
 
-            // Validar IDs de filtros
             if (plantaId.HasValue && plantaId.Value <= 0)
                 throw new Exception("El ID de la planta debe ser mayor a 0.");
 
@@ -166,7 +134,6 @@ namespace smartlunch_api.Services
                 {
                     ctx.Configuration.LazyLoadingEnabled = false;
 
-                    // ===================== LOGGING: Inicio de búsqueda =====================
                     _logger?.LogInformation("ObtenerLista: Iniciando búsqueda de usuarios", new
                     {
                         Page = page,
@@ -232,12 +199,10 @@ namespace smartlunch_api.Services
                             Createdate = u.createdate
                         });
 
-                // Activo / inactivo
                 query = estado
                     ? query.Where(x => x.Estado)
                     : query.Where(x => !x.Estado);
 
-                // Buscador general
                 if (!string.IsNullOrWhiteSpace(search))
                 {
                     var s = search.Trim().ToLower();
@@ -253,7 +218,6 @@ namespace smartlunch_api.Services
                     );
                 }
 
-                // Filtros por maestros
                 if (plantaId.HasValue && plantaId.Value > 0)
                     query = query.Where(x => x.PlantaId == plantaId.Value);
 
@@ -269,7 +233,6 @@ namespace smartlunch_api.Services
                 if (planNutricionalId.HasValue && planNutricionalId.Value > 0)
                     query = query.Where(x => x.Plannutricional_id == planNutricionalId.Value);
 
-                    // Misma persona (dni, nombre, apellido): mostrar solo el último creado (mayor Id)
                     var listadoCompleto = query
                         .OrderBy(x => x.Username != null && x.Username.ToLower() == "admin" ? 0 : 1)
                         .ThenByDescending(x => x.Createdate ?? DateTime.MinValue)
@@ -289,7 +252,6 @@ namespace smartlunch_api.Services
                         .Take(pageSize)
                         .ToList();
 
-                    // ===================== LOGGING: Búsqueda exitosa =====================
                     _logger?.LogInformation("ObtenerLista: Búsqueda completada exitosamente", new
                     {
                         TotalItems = totalItems,
@@ -320,10 +282,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ============= Detalle por Id =============
         public UsuarioDetalleDto ObtenerPorId(int id)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del usuario debe ser mayor a 0.");
 
@@ -349,13 +309,11 @@ namespace smartlunch_api.Services
                         throw new Exception("Usuario no encontrado.");
                     }
 
-                    // Obtener el login más reciente
                     var login = entity.Logins
                         .Where(l => !l.deletemark)
                         .OrderByDescending(l => l.createdate)
                         .FirstOrDefault();
 
-                    // ===================== CONSTRUIR DTO DIRECTAMENTE (evitar query adicional) =====================
                     var resultado = new UsuarioDetalleDto
                     {
                         Id = entity.id,
@@ -405,8 +363,6 @@ namespace smartlunch_api.Services
             }
         }
 
-        // Versión async del método anterior: usada por el polling de Inicio (cada 2s) para no bloquear
-        // un hilo de IIS por request mientras espera a SQL Server.
         public async Task<UsuarioDetalleDto> ObtenerPorIdAsync(int id)
         {
             if (id <= 0)
@@ -488,10 +444,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        //UsuarioBaseDto
         public UsuarioBaseDto ObtenerLegajo(int id)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El legajo debe ser mayor a 0.");
 
@@ -516,7 +470,6 @@ namespace smartlunch_api.Services
                         throw new Exception("Usuario no encontrado.");
                     }
 
-                    // ===================== CONSTRUIR DTO DIRECTAMENTE =====================
                     var resultado = new UsuarioBaseDto
                     {
                         Id = entity.id,
@@ -557,12 +510,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        /// <summary>
-        /// Obtiene un usuario por su número de legajo (método con nombre claro)
-        /// </summary>
         public UsuarioBaseDto ObtenerPorLegajo(int legajo)
         {
-            // Reutiliza la lógica de ObtenerLegajo pero con nombre más claro
             return ObtenerLegajo(legajo);
         }
 
@@ -616,13 +565,7 @@ namespace smartlunch_api.Services
                             Telefono = u.telefono,
                             Foto = u.foto,
 
-                            //LlaveAccesoNum = u.llave_acceso,
-                            //OrigenDatos = u.origen_datos,
-                            //FechaUltimaSincronizacion = u.fecha_ultima_sincronizacion,
-
                             Activo = !u.deletemark,
-
-
                         })
                         .FirstOrDefault();
 
@@ -630,10 +573,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ============= Crear usuario =============
         public UsuarioDetalleDto CrearUsuario(UsuarioCreateDto dto, string username)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null)
                 throw new Exception("Datos inválidos.");
 
@@ -655,7 +596,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de creación =====================
                             _logger?.LogInformation("CrearUsuario: Iniciando creación de usuario", new
                             {
                                 Nombre = dto.Nombre,
@@ -666,10 +606,8 @@ namespace smartlunch_api.Services
                                 Username = username
                             });
 
-                            // Validar que no exista otro con mismo dni/legajo/cuil (optimizado: una sola consulta)
-                            // Preparar valores para la consulta (fuera de LINQ para evitar problemas de traducción)
                             var cuilTrimmed = !string.IsNullOrWhiteSpace(dto.Cuil) ? dto.Cuil.Trim() : null;
-                            
+
                             var existeDuplicado = ctx.sl_usuario
                                 .Where(u => !u.deletemark && 
                                     (u.dni == dto.Dni || 
@@ -697,28 +635,21 @@ namespace smartlunch_api.Services
                                 }
                             }
 
-                            // ====== Validaciones de FKs (optimizado: cargar todas las entidades en paralelo) ======
-                            //PLAN
                             if (!dto.Plannutricional_id.HasValue || dto.Plannutricional_id.Value <= 0)
                                 throw new Exception("El plan nutricional es obligatorio.");
 
-                            //PLANTA
                             if (!dto.PlantaId.HasValue || dto.PlantaId.Value <= 0)
                                 throw new Exception("Planta es obligatorio.");
 
-                            //CENTRO COSTO
                             if (!dto.CentroCostoId.HasValue || dto.CentroCostoId.Value <= 0)
                                 throw new Exception("Centro de Costo es obligatorio.");
 
-                            //PROYECTO
                             if (!dto.ProyectoId.HasValue || dto.ProyectoId.Value <= 0)
                                 throw new Exception("Proyecto es obligatorio.");
 
-                            //JERARQUIA
                             if (!dto.JerarquiaId.HasValue || dto.JerarquiaId.Value <= 0)
                                 throw new Exception("La Jerarquía es obligatoria.");
 
-                            // Cargar todas las entidades relacionadas en una sola consulta (más eficiente)
                             var plan = ctx.sl_plannutricional
                                 .Where(p => p.id == dto.Plannutricional_id.Value && !p.deletemark)
                                 .Select(p => new { p.id, p.nombre })
@@ -744,7 +675,6 @@ namespace smartlunch_api.Services
                                 .Select(j => new { j.id, j.nombre })
                                 .FirstOrDefault();
 
-                            // Validar que todas existan
                             if (plan == null)
                             {
                                 _logger?.LogWarning("CrearUsuario: Plan nutricional no encontrado", new { PlanNutricionalId = dto.Plannutricional_id });
@@ -775,14 +705,12 @@ namespace smartlunch_api.Services
                                 throw new Exception("La jerarquía seleccionada no existe.");
                             }
 
-                            // Solo existe un administrador por defecto: no se cargan más usuarios con perfil Admin
                             if (EsJerarquiaAdmin(jerarquia.nombre))
                             {
                                 _logger?.LogWarning("CrearUsuario: Intento de crear usuario con perfil Admin", new { JerarquiaId = dto.JerarquiaId });
                                 throw new Exception("Perfil inválido: no se pueden crear usuarios con perfil Administrador. Utilice el perfil Gerencia.");
                             }
 
-                            // Determinar createuser según si tiene username/password o no (siempre en minúsculas)
                             bool tieneCredenciales = !string.IsNullOrWhiteSpace(dto.Username) && 
                                                     !string.IsNullOrWhiteSpace(dto.Password);
                             string createUser = tieneCredenciales ? "sistema" : "totem";
@@ -820,7 +748,6 @@ namespace smartlunch_api.Services
 
                             try
                             {
-                                // Primero persistir el usuario para que entity.id tenga valor antes de crear el login
                                 ctx.SaveChanges();
                             }
                             catch (DbEntityValidationException ex)
@@ -839,8 +766,6 @@ namespace smartlunch_api.Services
                                 throw;
                             }
 
-                            // ===================== CREAR LOGIN DENTRO DE LA MISMA TRANSACCIÓN =====================
-                            // Siempre crear login para el usuario: con credenciales enviadas o generadas automáticamente
                             string usernameLogin;
                             byte[] salt, hash;
                             bool debeCambiarClave = false;
@@ -854,7 +779,6 @@ namespace smartlunch_api.Services
                                     _logger?.LogWarning("CrearUsuario: Ya existe un login con ese username", new { Username = dto.Username });
                                     throw new Exception("Ya existe un login con ese username.");
                                 }
-                                // Misma regla de fortaleza que exige el frontend (evitable llamando a la API directo)
                                 PasswordUtils.ValidarFortaleza(dto.Password);
                                 CrearHashPassword(dto.Password, out salt, out hash);
                                 usernameLogin = dto.Username.Trim();
@@ -862,7 +786,6 @@ namespace smartlunch_api.Services
                             }
                             else
                             {
-                                // Generar username (legajo) y contraseña automáticamente; el usuario deberá cambiar la clave
                                 usernameLogin = entity.legajo.ToString();
                                 if (usernameLogin.Length > 50) usernameLogin = usernameLogin.Substring(0, 50);
                                 if (ctx.sl_login.Any(l => l.username == usernameLogin && !l.deletemark))
@@ -914,8 +837,6 @@ namespace smartlunch_api.Services
 
                             transaction.Commit();
 
-                            // ===================== CONSTRUIR DTO DIRECTAMENTE (evitar query adicional) =====================
-                            // Usar el username del DTO si tiene credenciales, no hacer query adicional
                             var resultado = new UsuarioDetalleDto
                             {
                                 Id = entity.id,
@@ -955,7 +876,6 @@ namespace smartlunch_api.Services
                                 TieneCredenciales = tieneCredenciales
                             });
 
-                            // Si con este usuario la licencia llegó a su tope, avisa por mail a Admin y Gerencia (no lanza excepción).
                             ServicioAvisoLicencia.VerificarDespuesDeAlta(ctx, "CrearUsuario", _logger);
 
                             return resultado;
@@ -981,10 +901,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ============= Actualizar usuario =============
         public void ActualizarUsuario(UsuarioUpdateDto dto, string username)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (dto == null || dto.Id <= 0)
                 throw new Exception("Datos inválidos.");
 
@@ -1006,7 +924,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de actualización =====================
                             _logger?.LogInformation("ActualizarUsuario: Iniciando actualización de usuario", new
                             {
                                 UsuarioId = dto.Id,
@@ -1028,7 +945,6 @@ namespace smartlunch_api.Services
                                 throw new Exception("Operación inválida: el administrador principal no puede ser modificado.");
                             }
 
-                            // DNI / legajo / CUIL duplicado (excluyendo el mismo) - dentro de transacción
                             var existeDni = ctx.sl_usuario.Any(u => u.id != dto.Id && u.dni == dto.Dni && !u.deletemark);
                             if (existeDni)
                             {
@@ -1043,7 +959,6 @@ namespace smartlunch_api.Services
                                 throw new Exception("Ya existe otro usuario con el mismo legajo.");
                             }
 
-                            // Validar que no exista otro con el mismo CUIL (excluyendo el mismo)
                             if (!string.IsNullOrWhiteSpace(dto.Cuil))
                             {
                                 var existeCuil = ctx.sl_usuario.Any(u => u.id != dto.Id && u.cuil == dto.Cuil.Trim() && !u.deletemark);
@@ -1054,7 +969,6 @@ namespace smartlunch_api.Services
                                 }
                             }
 
-                            // Validar FKs si se proporcionan
                             if (dto.Plannutricional_id.HasValue && dto.Plannutricional_id.Value > 0)
                             {
                                 var existePlan = ctx.sl_plannutricional.Any(p => p.id == dto.Plannutricional_id.Value && !p.deletemark);
@@ -1107,7 +1021,6 @@ namespace smartlunch_api.Services
                                     throw new Exception("La jerarquía seleccionada no existe.");
                                 }
 
-                                // Se puede conservar el perfil Admin de un usuario que ya lo tenía, pero no asignarlo a otros
                                 if (EsJerarquiaAdmin(jerarquiaNueva.nombre) && entity.jerarquia_id != jerarquiaNueva.id)
                                 {
                                     _logger?.LogWarning("ActualizarUsuario: Intento de asignar perfil Admin", new { UsuarioId = dto.Id, JerarquiaId = dto.JerarquiaId });
@@ -1186,10 +1099,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ============= Baja lógica =============
         public void EliminarUsuario(int id, string username)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del usuario debe ser mayor a 0.");
 
@@ -1204,7 +1115,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de eliminación =====================
                             _logger?.LogInformation("EliminarUsuario: Iniciando eliminación lógica de usuario", new
                             {
                                 UsuarioId = id,
@@ -1272,10 +1182,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ============= Activar (quitar baja lógica) =============
         public void ActivarUsuario(int id, string username)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (id <= 0)
                 throw new Exception("El ID del usuario debe ser mayor a 0.");
 
@@ -1290,7 +1198,6 @@ namespace smartlunch_api.Services
                     {
                         try
                         {
-                            // ===================== LOGGING: Inicio de activación =====================
                             _logger?.LogInformation("ActivarUsuario: Iniciando activación de usuario", new
                             {
                                 UsuarioId = id,
@@ -1337,7 +1244,6 @@ namespace smartlunch_api.Services
                                 Nombre = $"{entity.nombre} {entity.apellido}"
                             });
 
-                            // Si al activarlo la licencia llegó a su tope, avisa por mail a Admin y Gerencia (no lanza excepción).
                             ServicioAvisoLicencia.VerificarDespuesDeAlta(ctx, "ActivarUsuario", _logger);
                         }
                         catch
@@ -1355,13 +1261,8 @@ namespace smartlunch_api.Services
             }
         }
 
-        // =========================================================
-        // Buscador simple: devuelve solo legajo y nombre completo
-        // Busca por legajo o nombre, solo a partir de la cuarta letra
-        // =========================================================
         public IEnumerable<UsuarioBusquedaSimpleDto> BuscarUsuariosSimple(string texto, bool soloActivos = true, int maxResultados = 20)
         {
-            // ===================== VALIDACIÓN DE ENTRADA =====================
             if (maxResultados <= 0 || maxResultados > 100)
                 maxResultados = 20;
 
@@ -1388,26 +1289,22 @@ namespace smartlunch_api.Services
                 if (soloActivos)
                     query = query.Where(u => !u.deletemark);
 
-                // Solo buscar si el texto tiene al menos 4 caracteres
                 if (!string.IsNullOrWhiteSpace(texto))
                 {
                     var s = texto.Trim();
-                    
-                    // Si tiene menos de 4 caracteres, devolver lista vacía
+
                     if (s.Length < 4)
                     {
                         return new List<UsuarioBusquedaSimpleDto>();
                     }
-                    
+
                     var sLower = s.ToLower();
-                    
-                    // Intentar parsear como número (legajo)
+
                     int legajoBuscado = 0;
                     bool esNumero = int.TryParse(s, out legajoBuscado);
-                    
+
                     if (esNumero)
                     {
-                        // Buscar por legajo exacto o que contenga el número
                         query = query.Where(u => 
                             u.legajo == legajoBuscado || 
                             u.legajo.ToString().Contains(s)
@@ -1415,7 +1312,6 @@ namespace smartlunch_api.Services
                     }
                     else
                     {
-                        // Buscar por nombre o apellido
                         query = query.Where(u =>
                             (u.nombre ?? "").ToLower().Contains(sLower) ||
                             (u.apellido ?? "").ToLower().Contains(sLower) ||
@@ -1425,7 +1321,6 @@ namespace smartlunch_api.Services
                 }
                 else
                 {
-                    // Si no hay texto, devolver lista vacía
                     return new List<UsuarioBusquedaSimpleDto>();
                 }
 
@@ -1460,7 +1355,6 @@ namespace smartlunch_api.Services
             }
         }
 
-        // ========== Obtener datos para impresión ==========
         public List<UsuarioImpresionDto> ObtenerDatosImpresion(UsuarioImpresionRequestDto request)
         {
             try
@@ -1498,7 +1392,6 @@ namespace smartlunch_api.Services
                         .Include(u => u.plannutricional)
                         .AsQueryable();
 
-                    // Filtrar por estado
                     if (!string.IsNullOrWhiteSpace(request?.Estado) && request.Estado != "Todos")
                     {
                         if (request.Estado == "Activo")
@@ -1507,7 +1400,6 @@ namespace smartlunch_api.Services
                             query = query.Where(u => u.deletemark);
                     }
 
-                    // Filtros adicionales
                     if (request?.PlantaId.HasValue == true && request.PlantaId.Value > 0)
                         query = query.Where(u => u.planta_id == request.PlantaId.Value);
 
@@ -1582,6 +1474,5 @@ namespace smartlunch_api.Services
                 throw;
             }
         }
-
     }
 }
